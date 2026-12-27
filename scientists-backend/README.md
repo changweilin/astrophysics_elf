@@ -150,6 +150,21 @@ Behaviours worth knowing:
   `SCI_DISCUSS_STOP_AT` (default 0.5) of the window, or `SCI_DISCUSS_MAX_ROUNDS`.
   Tunables: `SCI_DISCUSS_*` in `config.mjs`.
 
+## Colab GPU Remote Backend (Opt-in)
+
+Offload `/api/chat` and `/api/tags` to a Google Colab GPU runtime (via Cloudflare Tunnel + Bearer auth) with zero new npm dependencies. Model weights are cached by GPU tier in Google Drive (`MyDrive/project/astrophysics_elf/models/`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SCI_BACKEND` | `ollama` | Set to `colab` to route inference to `SCI_COLAB_URL`. |
+| `SCI_COLAB_URL` | `""` | HTTPS tunnel URL printed by `astro_elf_colab_gpu_tiers.ipynb`. |
+| `SCI_COLAB_API_KEY` | `""` | Bearer token sent in `Authorization` header (never logged). |
+| `SCI_OLLAMA_THINK` | `false` | Controls Ollama's `think` flag (`false` suppresses `<think>` tokens). |
+| `SCI_MODEL_ZH_COLAB` | `""` | Optional `zh` model override (T4: TAIDE 12B Q4_K_M / L4: Q6_K / A100: Q8_0). |
+| `SCI_MODEL_EN_COLAB` | `""` | Optional `en` model override (T4: `phi4-reasoning:plus` / L4: `gemma4:26b` / A100: `qwen3:32b`). |
+
+Note: `wiki-kb` embeddings remain fixed on `bge-m3` (1,024-dim) across all GPU tiers so local and Colab vector spaces stay compatible without re-indexing.
+
 ## Verify
 
 ```powershell

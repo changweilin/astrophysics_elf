@@ -189,6 +189,20 @@ export const config = {
   // Soft cap on concurrently retained sessions (oldest evicted). Sessions are
   // in-memory only; restart the process to clear everything.
   maxSessions: envNum('SCI_MAX_SESSIONS', 200),
+
+  // --- Optional Google Colab GPU remote inference backend (additive, opt-in) ---
+  // Set SCI_BACKEND=colab, SCI_COLAB_URL=https://<tunnel>, and SCI_COLAB_API_KEY
+  // to offload Ollama-compatible /api/chat and /api/tags calls to Colab GPU.
+  colab: {
+    enabled: envStr('SCI_BACKEND', 'ollama').toLowerCase() === 'colab',
+    baseUrl: envStr('SCI_COLAB_URL', ''),
+    apiKey: envStr('SCI_COLAB_API_KEY', ''),
+    ollamaThink: envBool('SCI_OLLAMA_THINK', false),
+    models: {
+      zh: envStr('SCI_MODEL_ZH_COLAB', ''),
+      en: envStr('SCI_MODEL_EN_COLAB', ''),
+    },
+  },
 };
 
 // Normalize an arbitrary language tag to a supported model key.
@@ -207,10 +221,15 @@ export function normalizeLang(lang) {
 export function resolveModel(lang) {
   const key = normalizeLang(lang);
   const m = config.ollama.models[key] || config.ollama.models[config.ollama.defaultLang];
+  const colabOverride =
+    config.colab && config.colab.enabled && config.colab.baseUrl && config.colab.models
+      ? String(config.colab.models[key] || '').trim()
+      : '';
+  const name = colabOverride || m.name;
   return {
     lang: key,
-    name: m.name,
-    summaryModel: m.summaryModel || m.name,
+    name,
+    summaryModel: m.summaryModel || name,
     contextTokens: m.contextTokens,
     temperature: config.ollama.temperature,
     topP: config.ollama.topP,

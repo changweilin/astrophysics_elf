@@ -9,11 +9,15 @@
 // two functions here -- nothing else in the backend knows the wire format.
 
 import { config } from '../config.mjs';
+import {
+  buildInferenceHeaders,
+  getInferenceBaseUrl,
+} from './colab.mjs';
 import { isBusy as gateIsBusy, withBusy } from '../../wiki-kb/lib/ollama-gate.mjs';
 import { openDb } from '../../wiki-kb/lib/db.mjs';
 import { recordTrace } from '../../wiki-kb/lib/trace.mjs';
 
-const CHAT_URL = () => `${config.ollama.baseUrl.replace(/\/+$/, '')}/api/chat`;
+const CHAT_URL = () => `${getInferenceBaseUrl()}/api/chat`;
 
 // Own lazy handle to the shared kb.sqlite for call tracing (WAL mode makes a
 // second writer safe). Lazy + fail-open: chat must work even if the KB file
@@ -109,7 +113,7 @@ export async function chatStream({ model, messages, signal, optionOverrides, req
   return withBusy(async () => {
     const res = await fetch(CHAT_URL(), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildInferenceHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         model: model.name,
         messages,
@@ -123,7 +127,7 @@ export async function chatStream({ model, messages, signal, optionOverrides, req
         // Ollama is visibly busy generating: the reported "LLM is running but
         // the reply never appears" symptom. Ignored (safely) by models that
         // don't support the toggle.
-        think: false,
+        think: Boolean(config.colab && config.colab.ollamaThink),
         options: buildOptions(model, optionOverrides),
       }),
       signal: composite,
@@ -171,7 +175,7 @@ export async function chat({ model, messages, optionOverrides, signal }) {
   return withBusy(async () => {
     const res = await fetch(CHAT_URL(), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildInferenceHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         model: model.name,
         messages,
@@ -190,7 +194,7 @@ export async function chat({ model, messages, optionOverrides, signal }) {
         // (raw DeepSeek-R1 in particular) don't implement this toggle at all
         // and always think regardless -- attemptTokenBudget() in
         // followups.mjs is the mitigation for that harder case.
-        think: false,
+        think: Boolean(config.colab && config.colab.ollamaThink),
         options: buildOptions(model, optionOverrides),
       }),
       signal: composite,
@@ -214,7 +218,8 @@ export async function chat({ model, messages, optionOverrides, signal }) {
 // Liveness/diagnostic probe for the health endpoint.
 export async function ping() {
   try {
-    const res = await fetch(`${config.ollama.baseUrl.replace(/\/+$/, '')}/api/tags`, {
+    const res = await fetch(`${getInferenceBaseUrl()}/api/tags`, {
+      headers: buildInferenceHeaders(),
       signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) return { ok: false, status: res.status };
