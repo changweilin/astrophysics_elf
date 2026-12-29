@@ -1,0 +1,37 @@
+#!/bin/sh
+# Local pre-push gate for wiki-kb retrieval quality (EVAL1b).
+# Needs the local crawled SQLite corpus and Ollama bge-m3, so it stays out of
+# cloud CI. Bypass temporarily with: SKIP_EVAL_GATE=1 git push
+
+if [ "${SKIP_EVAL_GATE:-0}" = "1" ]; then
+  echo "pre-push: SKIP_EVAL_GATE=1 set -- skipping wiki-kb eval:gate."
+  exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+DB="$ROOT/wiki-kb/data/kb.sqlite"
+
+if [ ! -f "$DB" ]; then
+  echo "pre-push: wiki-kb/data/kb.sqlite not found -- skipping local eval:gate."
+  exit 0
+fi
+
+echo "pre-push: running wiki-kb eval:gate..."
+node "$ROOT/wiki-kb/eval/run-eval.mjs" --retrieval-only --gate
+RC=$?
+
+if [ "$RC" -eq 0 ]; then
+  echo "pre-push: wiki-kb eval:gate passed."
+  exit 0
+fi
+
+if [ "$RC" -eq 2 ]; then
+  echo "pre-push: eval:gate could not decide (Ollama/bge-m3 unreachable or config mismatch)."
+  echo "  Fix: run 'ollama pull bge-m3' (or ensure Ollama is running), or bypass once with:"
+  echo "    SKIP_EVAL_GATE=1 git push"
+  exit 2
+fi
+
+echo "pre-push: wiki-kb eval:gate detected a regression (exit $RC)."
+echo "  Investigate before pushing, or bypass intentionally with SKIP_EVAL_GATE=1 git push."
+exit "$RC"

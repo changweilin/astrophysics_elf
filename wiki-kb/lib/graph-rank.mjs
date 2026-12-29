@@ -9,18 +9,67 @@
 // Wikidata for free. See docs/rag-architecture-decision.md.
 //
 // Zero LLM calls at query time: entity linking is label matching (query
-// n-grams against entity labels) plus the qids of the top hybrid hits, and
-// PPR is a bounded power iteration over an in-memory adjacency cache.
+// n-grams + curated astrophysics aliases against entity labels) plus the qids
+// of the top hybrid hits, and PPR is a bounded power iteration over an
+// in-memory weighted adjacency cache.
 
 import { config } from '../config.mjs';
 
+// ---- KG1: relation-typed edge weights --------------------------------------
+// Scientific / biographical relations carry far stronger semantic signal than
+// taxonomic P31/P279 edges into high-degree class stubs (e.g. "infrared source"
+// with 10k+ in-edges). Controlled by config.retrieve.graphEdgeWeights ('on'|'off').
+const HIGH_SIGNAL_RELS = new Set([
+  'P184', // doctoral advisor
+  'P185', // doctoral student
+  'P737', // influenced by
+  'P61',  // discoverer or inventor
+  'P361', // part of
+  'P527', // has part
+  'P138', // named after
+]);
+const TAXONOMY_RELS = new Set([
+  'P31',  // instance of
+  'P279', // subclass of
+]);
+
+function edgeWeight(rel, touchesStub, weighted) {
+  if (!weighted) return 1;
+  if (HIGH_SIGNAL_RELS.has(rel)) return 1.8;
+  if (TAXONOMY_RELS.has(rel)) return touchesStub ? 0.15 : 0.45;
+  return touchesStub ? 0.6 : 1.0;
+}
+
+// ---- KG3: curated astrophysics acronyms / aliases --------------------------
+// Maps common abbreviations (that exact Wikidata labels miss) to canonical
+// lowercase labels present in `index.labels`.
+const ASTRO_ALIASES = new Map([
+  ['jwst', 'james webb space telescope'],
+  ['hst', 'hubble space telescope'],
+  ['eht', 'event horizon telescope'],
+  ['ligo', 'laser interferometer gravitational-wave observatory'],
+  ['sgr a*', 'sagittarius a*'],
+  ['sgr a', 'sagittarius a*'],
+  ['m87*', 'messier 87'],
+  ['cmb', 'cosmic microwave background'],
+  ['agn', 'active galactic nucleus'],
+  ['smbh', 'supermassive black hole'],
+  ['isco', 'innermost stable circular orbit'],
+  ['gr', 'general relativity'],
+  ['qcd', 'quantum chromodynamics'],
+  ['qed', 'quantum electrodynamics'],
+  ['bns', 'binary neutron star'],
+  ['bbh', 'binary black hole'],
+]);
+
 // ---- adjacency + label index cache -----------------------------------------
-// Rebuilt when the edge count changes or after a TTL; costs one full edges
-// scan (~a few hundred ms on the 110k-entity graph), amortized across queries.
+// Rebuilt when the edge count or weighting mode changes or after a TTL; costs
+// one full edges scan (~a few hundred ms on the 110k-entity graph), amortized
+// across queries.
 const CACHE_TTL_MS = 10 * 60 * 1000;
 let cache = null;
 
-function buildIndex(db, edgeCount) {
+function buildIndex(db, edgeCount, weighted) {
   const idOf = new Map(); // qid -> dense int
   const qids = [];
   const intern = (qid) => {
@@ -32,14 +81,28 @@ function buildIndex(db, edgeCount) {
     }
     return i;
   };
-  const pairs = db.prepare('SELECT src, dst FROM edges').all();
+
+  // Identify stub entities so taxonomic P31/P279-into-stub edges can be damped.
+  const stubSet = new Set();
+  if (weighted) {
+    for (const r of db.prepare("SELECT qid FROM entities WHERE kind = 'stub'").all()) {
+      stubSet.add(r.qid);
+    }
+  }
+
+  const pairs = db.prepare('SELECT src, rel, dst FROM edges').all();
   const adj = [];
-  for (const { src, dst } of pairs) {
+  const wSum = [];
+  for (const { src, rel, dst } of pairs) {
     const a = intern(src);
     const b = intern(dst);
     if (a === b) continue;
-    (adj[a] ??= []).push(b);
-    (adj[b] ??= []).push(a); // undirected walk: influence flows both ways
+    const touchesStub = weighted && (stubSet.has(src) || stubSet.has(dst));
+    const w = edgeWeight(rel, touchesStub, weighted);
+    (adj[a] ??= []).push({ v: b, w });
+    wSum[a] = (wSum[a] ?? 0) + w;
+    (adj[b] ??= []).push({ v: a, w }); // undirected walk: influence flows both ways
+    wSum[b] = (wSum[b] ?? 0) + w;
   }
 
   // Label -> qid for query entity linking. Non-stub entities only (stubs have
@@ -61,30 +124,42 @@ function buildIndex(db, edgeCount) {
       if (!labels.has(key)) labels.set(key, r.qid);
     }
   }
-  return { builtAt: Date.now(), edgeCount, idOf, qids, adj, labels };
+  return { builtAt: Date.now(), edgeCount, weighted, idOf, qids, adj, wSum, labels };
 }
 
 function getIndex(db) {
   const edgeCount = db.prepare('SELECT COUNT(*) n FROM edges').get().n;
   if (!edgeCount) return null;
-  if (!cache || cache.edgeCount !== edgeCount || Date.now() - cache.builtAt > CACHE_TTL_MS) {
-    cache = buildIndex(db, edgeCount);
+  const weighted = (config.retrieve.graphEdgeWeights || 'on') !== 'off';
+  if (
+    !cache ||
+    cache.edgeCount !== edgeCount ||
+    cache.weighted !== weighted ||
+    Date.now() - cache.builtAt > CACHE_TTL_MS
+  ) {
+    cache = buildIndex(db, edgeCount, weighted);
   }
   return cache;
 }
 
 // ---- entity linking ---------------------------------------------------------
-// Candidate mentions = latin word n-grams (1..4 words) plus all CJK substrings
-// of length 2..8, looked up in the label map. Bounded by query length, so this
-// is O(query), not O(labels).
+// Candidate mentions = latin word n-grams (1..4 words, preserving '*' for
+// "Sgr A*" / "M87*") + curated alias expansions + CJK substrings of length 2..8,
+// looked up in the label map. Bounded by query length, so O(query).
 function linkQueryEntities(index, q) {
   const found = new Set();
   const lower = q.toLowerCase();
-  const words = lower.match(/[a-z0-9][a-z0-9+.\-]*/g) ?? [];
+  const words = lower.match(/[a-z0-9][a-z0-9+.\-*]*/g) ?? [];
   for (let n = 1; n <= 4; n++) {
     for (let i = 0; i + n <= words.length; i++) {
-      const qid = index.labels.get(words.slice(i, i + n).join(' '));
-      if (qid) found.add(qid);
+      const phrase = words.slice(i, i + n).join(' ');
+      const direct = index.labels.get(phrase);
+      if (direct) found.add(direct);
+      const aliasTarget = ASTRO_ALIASES.get(phrase);
+      if (aliasTarget) {
+        const aliased = index.labels.get(aliasTarget);
+        if (aliased) found.add(aliased);
+      }
     }
   }
   const runs = lower.match(/[぀-ヿ㐀-䶿一-鿿가-힯]+/g) ?? [];
@@ -101,8 +176,8 @@ function linkQueryEntities(index, q) {
 
 // ---- personalized pagerank --------------------------------------------------
 // p_{t+1} = alpha * s + (1 - alpha) * W p_t, dangling mass returned to the
-// seed distribution. alpha ~0.5 (HippoRAG's damping) keeps mass near the
-// seeds so 1-2 hop neighbors rank far above the generic hubs.
+// seed distribution. W is row-normalized by relation-typed edge weights (KG1),
+// so high-signal scientific edges carry more mass than noisy P31->stub hubs.
 function personalizedPageRank(index, seedIdxs, { alpha, iters }) {
   const N = index.qids.length;
   const seedShare = 1 / seedIdxs.length;
@@ -116,12 +191,16 @@ function personalizedPageRank(index, seedIdxs, { alpha, iters }) {
       const pu = p[u];
       if (pu === 0) continue;
       const nbrs = index.adj[u];
-      if (!nbrs || !nbrs.length) {
+      const totalW = index.wSum[u] ?? 0;
+      if (!nbrs || !nbrs.length || totalW <= 0) {
         dangling += pu;
         continue;
       }
-      const share = ((1 - alpha) * pu) / nbrs.length;
-      for (const v of nbrs) next[v] += share;
+      const scale = ((1 - alpha) * pu) / totalW;
+      for (let j = 0; j < nbrs.length; j++) {
+        const e = nbrs[j];
+        next[e.v] += scale * e.w;
+      }
     }
     const teleport = alpha + (1 - alpha) * dangling;
     for (const i of seedIdxs) next[i] += teleport * seedShare;
@@ -133,17 +212,6 @@ function personalizedPageRank(index, seedIdxs, { alpha, iters }) {
 // ---- public channel ----------------------------------------------------------
 // Returns null when the graph contributes nothing (no seeds / empty graph),
 // otherwise { score(qid) -> [0,1], expand: [chunk-shaped rows] }.
-//
-//   q               query text (for entity linking)
-//   seedQids        qids of the top hybrid hits (grounding, HippoRAG "query
-//                   nodes" analogue)
-//   excludePageIds  pages already in the candidate set
-//   langs           same lang filter the caller applied
-//   qv / fromBlob / dot   optional query vector + helpers, to pick the best
-//                   chunk of an expansion page instead of its first chunk
-//   expandPages     optional override for config.retrieve.graphExpandPages, so
-//                   QROUTE can drop the expansion probe per query (0 = boost
-//                   only) without touching the process-wide config
 export function graphChannel(db, { q, seedQids = [], excludePageIds = new Set(), langs, qv, fromBlob, dot, expandPages } = {}) {
   const { pprAlpha, pprIters } = config.retrieve;
   const graphExpandPages = expandPages ?? config.retrieve.graphExpandPages;
@@ -224,3 +292,4 @@ export function graphChannel(db, { q, seedQids = [], excludePageIds = new Set(),
 export function resetGraphRankCache() {
   cache = null;
 }
+export const invalidateGraphCache = resetGraphRankCache;

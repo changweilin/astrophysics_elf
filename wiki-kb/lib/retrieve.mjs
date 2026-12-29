@@ -17,6 +17,7 @@ import { ftsQuery, cjkTokenize } from './tokenize.mjs';
 import { embedQuery, fromBlob, dot } from './embed.mjs';
 import { graphChannel } from './graph-rank.mjs';
 import { routeQuery } from './query-route.mjs';
+import { hasIvfIndex, searchIvf } from './ivf.mjs';
 import { config } from '../config.mjs';
 
 function decayFactor(revTime, nowMs = Date.now()) {
@@ -127,8 +128,26 @@ export async function search(db, opts = {}) {
         else cand.set(t.id, { bm25: null, cos: t.cos });
       }
     } else if (embedded > 0) {
+      // RET3: If an IVF coarse-quantization index is populated, probe its nearest
+      // partitions and UNION with BM25 (adds independent semantic recall on large
+      // corpora without ever dropping a BM25 candidate). Falls back to rerank-only
+      // when ivf_centroids is empty or WKB_IVF=off.
+      const ivfMode = opts.ivf || config.retrieve.ivf || 'auto';
+      if (ivfMode !== 'off' && hasIvfIndex(db)) {
+        const ivfHits = searchIvf(db, qv, {
+          nprobe: opts.ivfNprobe ?? config.retrieve.ivfNprobe,
+          limit: opts.ivfCandidates ?? config.retrieve.ivfCandidates,
+          signal: opts.signal,
+        });
+        for (const t of ivfHits) {
+          const hit = cand.get(t.id);
+          if (hit) hit.cos = t.cos;
+          else cand.set(t.id, { bm25: null, cos: t.cos });
+        }
+      }
       const get = db.prepare('SELECT embedding FROM chunks WHERE id=? AND embedding IS NOT NULL');
       for (const [id, hit] of cand) {
+        if (hit.cos != null) continue;
         const row = get.get(id);
         if (row) hit.cos = dot(qv, fromBlob(row.embedding));
       }

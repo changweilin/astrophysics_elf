@@ -53,55 +53,9 @@ graph slice (0.841) is the bar KG1 must clear.
   folded into KG1, and a 2-hop golden slice that actually exercises expansion
   is still unwritten.
 
-## Shipped — do not redo
+## Shipped spine
 
-One line each; the code and its tests are the detail.
-
-- **GOLD1** — `golden.jsonl` 14 -> 69 cases with **qid-level** ground truth
-  (`expect_qids`, validated against `pages`) + `tags` slices; metrics and
-  per-slice reporting honour it.
-- **EVAL3** — `eval/stats.mjs`: seeded (mulberry32, never `Math.random`)
-  bootstrap CIs, paired bootstrap delta + sign-flip permutation test for A/B.
-  Verdicts are an equivalence test: `improved`/`regressed`/`no-effect`/
-  `need-more-cases` (with a `casesNeeded` estimate).
-- **EVAL1a/b** — every run prints a per-slice delta vs `baseline.json`;
-  `--gate` (`npm run eval:gate`) sets exit 0/1/**2 = refuse to judge** (Ollama
-  down, run-config mismatch, or no baseline). Tolerances are half each scope's
-  own baseline CI width, not a hand-picked constant.
-- **EVAL2** — real `prompt_eval_count`/`eval_count` via an `onUsage` callback;
-  exact p50/p95 per trace kind, surfaced in kb-admin.
-- **RET2** — context budget 1500->3500 (scientists) / 2200->3000 (wiki-kb),
-  cross-lingual **qid dedup**, reserved graph slot, `coverage` logged to the
-  `chat-rag` trace. Delivered qids roughly doubled on real queries.
-- **RET1** — history-aware **query rewrite**
-  (`scientists-backend/lib/query-rewrite.mjs`): a
-  high-precision pronoun/opener gate, then one deterministic local rewrite for
-  dependent turns only; fail-open; wired into chat + discussion; surfaced as
-  `meta.retrievalQuery`. Turns anaphoric MISSes into hit@1-2.
-- **QROUTE** — `lib/query-route.mjs` classifies every query
-  (`graph-heavy`/`lookup`/`paraphrase`/`balanced`) with pure string work.
-  **Default `observe`**: labels traces and eval slices, changes nothing.
-- **ORCH2** — script-aware `estimateTokens` (CJK ~1.6 chars/token vs ~3.8) and
-  `shouldSummarize` anchored to the real measured `lastPromptTokens`, so the
-  running estimate can never drift below the truth.
-- **ORCH5** — followups now abort on client disconnect and debounce per
-  session/discussion, so a superseded turn stops grinding the single GPU.
-- **LOOP1** — `knowledge/triage-feedback.mjs` activates the dead
-  `status`/`auto_label` columns: deterministic labels, one fail-open judge call
-  only for a bare downvote, idempotent, `new -> triaged`.
-- **RET4** — cross-lingual qid dedup, plus the MMR diversity pass over
-  near-duplicate *different-qid* chunks (`mmrOrder` in `lib/retrieve.mjs`,
-  greedy `λ·rel − (1−λ)·maxSim` over CJK-bigram token cosine).
-  **Default `WKB_MMR_LAMBDA=1` = identity**: shipped off, like QROUTE's
-  `observe`, because it changes what the model receives — see open TODOs.
-  Delivery is now measured too (`deliveryMetrics`: `deliveredHit`,
-  `deliveredQids`) in retrieval-only runs and on both `--ab` arms, so the knob
-  has a falsifiable metric that needs no judge.
-- **EMBCACHE** — the in-process query-vector LRU over a disk tier keyed by
-  model + `sha256(text)` (`WKB_EMBED_QUERY_CACHE_DIR`, default
-  `wiki-kb/data/qvec-cache`), so a repeat CLI eval run skips the embed entirely
-  instead of re-paying for the same fixed golden queries. Fail-soft: an
-  unwritable dir or a truncated file falls back to the live embed call.
+Completed items (`GOLD1`, `EVAL1a/b`, `EVAL2`, `EVAL3`, `RET1`, `RET2`, `RET4`, `QROUTE`, `ORCH2`, `ORCH5`, `LOOP1`, `EMBCACHE`) live in `git log` and their unit tests (`wiki-kb/`, `scientists-backend/`); see `TODO.md` for active priorities.
 
 ## Open roadmap
 

@@ -285,6 +285,7 @@
        width/height). Cached by a key that omits azimuth. */
     buildLUT(params = this.params, camera = this.camera, options = this.options) {
       const baseOpts = {
+        useWasm: options.useWasm ?? (typeof localStorage === "undefined" || localStorage.getItem("kn_lensing_wasm") !== "0"),
         ...options,
         width: options.lutWidth ?? options.width ?? DEFAULT_SIZE,
         height: options.lutHeight ?? options.height ?? DEFAULT_SIZE,

@@ -115,6 +115,9 @@ export const config = {
     // the client replays its visible history so the backend can rebuild context.
     // Cap how many turns we seed; the summarizer compresses if it is still large.
     rehydrateMaxMessages: envNum('SCI_REHYDRATE_MAX_MESSAGES', 80),
+    // ORCH3: keep the most recent N verbatim messages (2 user+assistant exchanges
+    // by default) when auto-summarizing so immediate turn context is not lost.
+    keepRecentMessages: envNum('SCI_KEEP_RECENT_MESSAGES', 4),
   },
 
   // --- Multi-scientist roundtable (Science Dialogue tab; see lib/discussion.mjs) ---

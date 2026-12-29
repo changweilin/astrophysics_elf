@@ -46,6 +46,11 @@ import {
   findISCO,
   solveCircularMassiveOrbit,
 } from "./orbit-diagnostics.mjs";
+import {
+  initWasmTrace,
+  isWasmTraceReady,
+  traceBatchWasm,
+} from "./wasm-trace.mjs";
 
 const TAU = Math.PI * 2;
 
@@ -119,15 +124,19 @@ function starfieldColor(theta, phi) {
  * ring that outlines the shadow. We read perihelion from the recorded frames
  * and brighten with a soft Gaussian around r_photon.                          */
 
+function glowFromPeri(peri, rPhoton) {
+  if (!Number.isFinite(peri) || !Number.isFinite(rPhoton) || rPhoton <= 0) return 0;
+  const width = 0.32 * rPhoton; // soft band around the photon orbit
+  const d = (peri - rPhoton) / width;
+  return Math.exp(-0.5 * d * d); // 0..1
+}
+
 function ringGlow(trace, rPhoton) {
   const frames = trace.result?.frames ?? [];
   if (!frames.length || !Number.isFinite(rPhoton) || rPhoton <= 0) return 0;
   let peri = Infinity;
   for (const f of frames) if (Number.isFinite(f.r) && f.r < peri) peri = f.r;
-  if (!Number.isFinite(peri)) return 0;
-  const width = 0.32 * rPhoton; // soft band around the photon orbit
-  const d = (peri - rPhoton) / width;
-  return Math.exp(-0.5 * d * d); // 0..1
+  return glowFromPeri(peri, rPhoton);
 }
 
 /* ---- disc Doppler / redshift approximation ----------------------------- *
@@ -265,6 +274,7 @@ function plungingFourVelocity(params, r, E, L) {
 // reusing the same theta-bracket fraction estimateEquatorialDiscHit used. The
 // crossing sits between frames[frameIndex-1] and frames[frameIndex].
 function crossingRadialMomentum(trace, hit) {
+  if (Number.isFinite(hit?.Pr)) return hit.Pr;
   const frames = trace?.result?.frames ?? [];
   const i = hit.frameIndex;
   if (!(i >= 1) || i >= frames.length) return null;
@@ -453,6 +463,10 @@ function lensingTraceOptions(width, height, camera, options) {
     escapeRadius: options.escapeRadius ?? 70,
     stopAtHorizon: options.stopAtHorizon ?? true,
     fovY: options.fovY ?? camera.fovY ?? Math.PI / 6,
+    // Forward caller tolerances (e.g. observer-view.jsx 1e-5) instead of
+    // silently dropping them to adaptive-integrator's 1e-9/1e-8 defaults.
+    ...(options.absoluteTolerance != null ? { absoluteTolerance: options.absoluteTolerance } : {}),
+    ...(options.relativeTolerance != null ? { relativeTolerance: options.relativeTolerance } : {}),
     ...(options.trace ?? {}),
   };
 }
@@ -542,7 +556,6 @@ export function buildDeflectionLUT(params = {}, camera = {}, options = {}) {
   const disc = options.disc ?? null;
 
   const traceOptions = lensingTraceOptions(width, height, camera, options);
-  const traced = traceCameraRays(p, camera, traceOptions);
   const { ring, rPhoton, geom } = lensingGeometry(p, camera, disc, options);
   const camPhi0 = camera.phi ?? 0;
 
@@ -556,6 +569,59 @@ export function buildDeflectionLUT(params = {}, camera = {}, options = {}) {
   const discPhi = new Float32Array(n);         // disc crossing azimuth, relative to camPhi0
   const discG = new Float32Array(n);           // exact redshift factor at the crossing (azimuth-invariant)
   skyTheta.fill(Math.PI / 2);
+
+  // Opt-in Rust/WASM ray-trace fast path (transparently falls back to JS).
+  const wasmOut = (options.useWasm === true && isWasmTraceReady())
+    ? traceBatchWasm(p, camera, traceOptions, width, height, geom, !!disc)
+    : null;
+
+  if (wasmOut) {
+    let escaped = 0, capturedCount = 0, failed = 0, truncated = 0;
+    for (let cell = 0; cell < n; cell++) {
+      const st = wasmOut.status[cell];
+      const captured = st === 1 || st === 3;
+      if (st === 1) capturedCount++;
+      else if (st === 3) failed++;
+      else if (st === 2) truncated++;
+      else escaped++;
+      capture[cell] = captured ? 1 : 0;
+      ringGlowArr[cell] = glowFromPeri(wasmOut.peri[cell], rPhoton);
+      if (captured) continue;
+      skyTheta[cell] = wasmOut.skyTheta[cell];
+      skyPhi[cell] = wasmOut.skyPhi[cell] - camPhi0;
+      if (disc && wasmOut.discHit[cell]) {
+        discHit[cell] = 1;
+        discR[cell] = wasmOut.discR[cell];
+        discPhi[cell] = wasmOut.discPhi[cell] - camPhi0;
+        const hit = { hit: true, r: wasmOut.discR[cell], phi: wasmOut.discPhi[cell], Pr: wasmOut.discPr[cell] };
+        const fakeTrace = { result: { finalState: { Pt: wasmOut.pt[cell], Pphi: wasmOut.pphi[cell] } } };
+        discG[cell] = resolveDiscG(p, hit, camera, fakeTrace, geom);
+      }
+    }
+    return {
+      width,
+      height,
+      backend: "wasm",
+      params: p,
+      camera: {
+        r: camera.r ?? 24,
+        theta: camera.theta ?? Math.PI / 2,
+        phi: camera.phi ?? 0,
+        fovY: traceOptions.fovY ?? camera.fovY ?? Math.PI / 6,
+      },
+      counts: { total: n, escaped, captured: capturedCount, truncated, failed },
+      photonRing: {
+        angularRadius: ring.angularRadius,
+        angularDiameter: ring.angularDiameter,
+        rPhoton,
+      },
+      geom,
+      hasDisc: !!disc,
+      base: { capture, skyTheta, skyPhi, ringGlow: ringGlowArr, discHit, discR, discPhi, discG },
+    };
+  }
+
+  const traced = traceCameraRays(p, camera, traceOptions);
 
   for (const trace of traced.traced) {
     const px = trace.pixelX;
@@ -588,6 +654,7 @@ export function buildDeflectionLUT(params = {}, camera = {}, options = {}) {
   return {
     width,
     height,
+    backend: "js",
     params: p,
     camera: traced.camera,
     counts: traced.counts,
@@ -854,6 +921,8 @@ export function attachLensingWorkerGlobal(scope = globalThis) {
   if (!scope.addEventListener || !scope.postMessage) {
     throw new Error("attachLensingWorkerGlobal requires a Worker-like global scope.");
   }
+  // Pre-warm optional WASM ray-trace kernel in background; fails soft to JS.
+  initWasmTrace().catch(() => {});
   scope.addEventListener("message", (event) => {
     const { message, transfer } = handleLensingWorkerMessage(event.data);
     scope.postMessage(message, transfer);

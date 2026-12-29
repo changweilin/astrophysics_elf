@@ -86,8 +86,6 @@ function BottomStrip({ sim, force, playing, setPlaying, timescale, setTimescale 
           </div>
         </div>
       </div>
-
-      <AboutMe />
     </div>
   );
 }

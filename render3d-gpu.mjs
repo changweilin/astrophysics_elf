@@ -546,6 +546,47 @@ import { GpuLineLayer, LINES } from './render3d-gpu-lines.mjs';
     }
   }
 
+  const miniViews = new Set();
+
+  function upgradeMini(mini) {
+    if (!mini || mini._gpuUpgraded || !GPU.enabled || GPU.quality === 'off') return;
+    const pool = mini.pools && mini.pools.disc;
+    if (!pool || !mini.renderer || !detect(mini.renderer)) return;
+    try {
+      const mat = pointMaterial(pool.mat.size);
+      pool._gpuOld = pool.mat;
+      pool.mat = mat;
+      pool.obj.material = mat;
+      const rawRender = mini.renderer.render.bind(mini.renderer);
+      mini._gpuRawRender = mini.renderer.render;
+      mini.renderer.render = function (scene, camera) {
+        mat.uniforms.uDpr.value = mini.renderer.getPixelRatio();
+        mat.uniforms.uTime.value = performance.now() * 0.001;
+        return rawRender(scene, camera);
+      };
+      mini._gpuUpgraded = true;
+    } catch (err) {
+      console.warn('KNRender3D.gpu: mini-view upgrade failed, keeping fixed-function path', err);
+      restoreMini(mini);
+    }
+  }
+
+  function restoreMini(mini) {
+    if (!mini || !mini._gpuUpgraded) return;
+    const pool = mini.pools && mini.pools.disc;
+    if (pool && pool._gpuOld) {
+      pool.mat.dispose();
+      pool.mat = pool._gpuOld;
+      pool.obj.material = pool._gpuOld;
+      pool._gpuOld = null;
+    }
+    if (mini._gpuRawRender && mini.renderer) {
+      mini.renderer.render = mini._gpuRawRender;
+      mini._gpuRawRender = null;
+    }
+    mini._gpuUpgraded = false;
+  }
+
   function attachTo(R3D) {
     if (!R3D || R3D.gpu) return;
     R3D.gpu = GPU;
@@ -563,6 +604,23 @@ import { GpuLineLayer, LINES } from './render3d-gpu-lines.mjs';
       return origDetach.call(this);
     };
 
+    if (typeof R3D.createMHDView === 'function') {
+      const origCreateMHDView = R3D.createMHDView;
+      R3D.createMHDView = function (canvas) {
+        const mini = origCreateMHDView.call(this, canvas);
+        if (!mini) return mini;
+        miniViews.add(mini);
+        upgradeMini(mini);
+        const origDispose = mini.dispose;
+        mini.dispose = function () {
+          restoreMini(mini);
+          miniViews.delete(mini);
+          return origDispose.call(this);
+        };
+        return mini;
+      };
+    }
+
     GPU.set = function (partial) {
       if (partial && typeof partial === 'object') {
         for (const k in partial) {
@@ -578,9 +636,14 @@ import { GpuLineLayer, LINES } from './render3d-gpu-lines.mjs';
           else if (k in GPU && typeof GPU[k] !== 'function') GPU[k] = partial[k];
         }
       }
+      const off = !GPU.enabled || GPU.quality === 'off';
+      for (const mini of miniViews) {
+        if (off) restoreMini(mini);
+        else upgradeMini(mini);
+      }
       const R = window.KNRender3D;
       if (!R || !R.renderer) return GPU;
-      if (!GPU.enabled || GPU.quality === 'off') uninstall(R);
+      if (off) uninstall(R);
       else if (!GPU._stack) install(R);
       return GPU;
     };

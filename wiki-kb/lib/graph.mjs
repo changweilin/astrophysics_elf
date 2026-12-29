@@ -47,6 +47,60 @@ function claimTime(claims, prop) {
   return typeof t === 'string' ? t.replace(/^\+/, '').slice(0, 10) : null;
 }
 
+// KG7: Parse signed or unsigned leading year from a Wikidata time string
+// (e.g. '1915-11-25' -> 1915, '-0240-00-00' -> -240).
+export function extractYear(dateStr) {
+  if (typeof dateStr !== 'string') return null;
+  const m = dateStr.trim().match(/^(-?\d{1,6})/);
+  if (!m) return null;
+  const yr = Number.parseInt(m[1], 10);
+  return Number.isFinite(yr) ? yr : null;
+}
+
+// KG7: Extract temporal claims for both people (P569 birth / P570 death) and
+// non-human topics/instruments/phenomena (P571 inception / P575 discovery).
+export function extractTemporalClaims(claims, isHuman) {
+  const birth = isHuman ? claimTime(claims, 'P569') : null;
+  const death = isHuman ? claimTime(claims, 'P570') : null;
+  const inception = !isHuman ? claimTime(claims, 'P571') : null;
+  const discovery = !isHuman ? claimTime(claims, 'P575') : null;
+  const eraYear = extractYear(isHuman ? birth : (discovery || inception));
+  return { birth, death, inception, discovery, eraYear };
+}
+
+// KG4: Upsert current Wikidata edges for `srcQid` and prune any retracted
+// `source='wikidata'` edges without touching `manual`, `list`, or `llm` edges.
+export function reconcileWikidataEdges(db, srcQid, kept, ts = now()) {
+  const insEdge = db.prepare(
+    `INSERT INTO edges(src,rel,rel_label,dst,source,updated_at) VALUES(?,?,?,?,'wikidata',?)
+     ON CONFLICT(src,rel,dst) DO UPDATE SET updated_at=excluded.updated_at`
+  );
+  const delEdge = db.prepare(
+    `DELETE FROM edges WHERE src=? AND rel=? AND dst=? AND source='wikidata'`
+  );
+  const current = new Set();
+  let upserted = 0;
+  for (const [prop, ids] of Object.entries(kept || {})) {
+    const label = RELS[prop] ?? prop;
+    for (const dst of ids) {
+      insEdge.run(srcQid, prop, label, dst, ts);
+      current.add(`${prop}\0${dst}`);
+      upserted++;
+    }
+  }
+  const existing = db
+    .prepare(`SELECT rel, dst FROM edges WHERE src=? AND source='wikidata'`)
+    .all(srcQid);
+  let pruned = 0;
+  for (const row of existing) {
+    if (!current.has(`${row.rel}\0${row.dst}`)) {
+      delEdge.run(srcQid, row.rel, row.dst);
+      pruned++;
+    }
+  }
+  return { upserted, pruned };
+}
+
 function pickLabel(labels, keys) {
   for (const k of keys) {
     if (labels?.[k]?.value) return labels[k].value;
@@ -55,34 +109,44 @@ function pickLabel(labels, keys) {
 }
 
 // Sync entities + edges for corpus pages that have a QID but no full entity
-// row yet. Returns counts. Batches of 50 (wbgetentities limit).
-export async function syncEntities(db, { limit = 2000, log = () => {} } = {}) {
-  const rows = db
-    .prepare(
-      `SELECT DISTINCT p.qid FROM pages p
-       LEFT JOIN entities e ON e.qid = p.qid
-       WHERE p.qid IS NOT NULL AND p.status='active'
-         AND (e.qid IS NULL OR e.kind='stub')
-       LIMIT ?`
-    )
-    .all(limit)
-    .map((r) => r.qid);
+// row yet (or, when `staleDays > 0`, entities whose `updated_at` is older than
+// the TTL). Returns counts. Batches of 50 (wbgetentities limit).
+export async function syncEntities(db, { limit = 2000, staleDays = 0, log = () => {} } = {}) {
+  const rows = staleDays > 0
+    ? db
+        .prepare(
+          `SELECT DISTINCT p.qid FROM pages p
+           LEFT JOIN entities e ON e.qid = p.qid
+           WHERE p.qid IS NOT NULL AND p.status='active'
+             AND (e.qid IS NULL OR e.kind='stub' OR e.updated_at IS NULL OR e.updated_at < ?)
+           LIMIT ?`
+        )
+        .all(new Date(Date.now() - staleDays * 86400_000).toISOString(), limit)
+        .map((r) => r.qid)
+    : db
+        .prepare(
+          `SELECT DISTINCT p.qid FROM pages p
+           LEFT JOIN entities e ON e.qid = p.qid
+           WHERE p.qid IS NOT NULL AND p.status='active'
+             AND (e.qid IS NULL OR e.kind='stub')
+           LIMIT ?`
+        )
+        .all(limit)
+        .map((r) => r.qid);
 
   const insEntity = db.prepare(
-    `INSERT INTO entities(qid,kind,label_en,label_zh,description,birth,death,claims,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?)
+    `INSERT INTO entities(qid,kind,label_en,label_zh,description,birth,death,inception,discovery,era_year,claims,updated_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(qid) DO UPDATE SET kind=excluded.kind, label_en=excluded.label_en,
        label_zh=excluded.label_zh, description=excluded.description,
-       birth=excluded.birth, death=excluded.death, claims=excluded.claims,
-       updated_at=excluded.updated_at`
-  );
-  const insEdge = db.prepare(
-    `INSERT INTO edges(src,rel,rel_label,dst,source,updated_at) VALUES(?,?,?,?,'wikidata',?)
-     ON CONFLICT(src,rel,dst) DO UPDATE SET updated_at=excluded.updated_at`
+       birth=excluded.birth, death=excluded.death,
+       inception=excluded.inception, discovery=excluded.discovery, era_year=excluded.era_year,
+       claims=excluded.claims, updated_at=excluded.updated_at`
   );
 
   let entities = 0;
   let edges = 0;
+  let pruned = 0;
   for (let i = 0; i < rows.length; i += 50) {
     const batch = rows.slice(i, i + 50);
     let ents;
@@ -104,24 +168,25 @@ export async function syncEntities(db, { limit = 2000, log = () => {} } = {}) {
         const ids = claimEntityIds(claims, prop);
         if (ids.length) kept[prop] = ids;
       }
+      const temporal = extractTemporalClaims(claims, isHuman);
       insEntity.run(
         qid,
         kind,
         pickLabel(ent.labels, ['en']),
         toTaiwan(pickLabel(ent.labels, ['zh-tw', 'zh'])),
         toTaiwan(pickLabel(ent.descriptions, ['en', 'zh-tw', 'zh'])),
-        isHuman ? claimTime(claims, 'P569') : null,
-        isHuman ? claimTime(claims, 'P570') : null,
+        temporal.birth,
+        temporal.death,
+        temporal.inception,
+        temporal.discovery,
+        temporal.eraYear,
         JSON.stringify(kept),
         ts
       );
       entities++;
-      for (const [prop, ids] of Object.entries(kept)) {
-        for (const dst of ids) {
-          insEdge.run(qid, prop, RELS[prop], dst, ts);
-          edges++;
-        }
-      }
+      const rec = reconcileWikidataEdges(db, qid, kept, ts);
+      edges += rec.upserted;
+      pruned += rec.pruned;
       if (isHuman) {
         db.prepare("UPDATE pages SET kind='scientist' WHERE qid=? AND kind='topic'").run(qid);
       }
@@ -130,10 +195,10 @@ export async function syncEntities(db, { limit = 2000, log = () => {} } = {}) {
   }
 
   const stubs = await labelStubs(db, { log });
-  if (entities || edges) {
-    logSync(db, 'graph-sync', null, null, `entities=${entities} edges=${edges} stubs=${stubs}`);
+  if (entities || edges || pruned) {
+    logSync(db, 'graph-sync', null, null, `entities=${entities} edges=${edges} pruned=${pruned} stubs=${stubs}`);
   }
-  return { entities, edges, stubs };
+  return { entities, edges, pruned, stubs };
 }
 
 // Give edge endpoints outside the corpus a label so graph output is readable.

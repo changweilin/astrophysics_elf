@@ -22,10 +22,11 @@
  * inside the prograde ISCO, so the expression stays finite everywhere the disc
  * actually exists.
  *
- * Light bending is NOT included — rays run straight from the emitting ring to
- * the observer, which is why the far side of the disc is not lifted into an
- * arc over the shadow. Phase 3 put the lensed image on the GPU in the
- * Observer View only; lensing this main-view surface is still open.
+ * Light bending is included in the vertex stage via the Bozza-Beloborodov
+ * composite deflection (render3d-lensing-math.mjs): when the camera tilts off
+ * the spin axis, the far side of the disc arches over the shadow and a muted
+ * secondary under-ring wraps beneath it. At top-down (tilt = 0) the blend
+ * factor is exactly 0 so the disc stays locked to the 2D map and ISCO ring.
  *
  * Emission is Novikov-Thorne: T(r) ~ r^-3/4 (1 - sqrt(r_in/r))^1/4, which
  * vanishes at the inner edge and peaks at (49/36) r_in. Colour and brightness
@@ -35,9 +36,12 @@
  */
 
 import * as THREE from './vendor/three.module.js';
+import { criticalImpactParam, lensingBlendFactor } from './render3d-lensing-math.mjs';
 
 const RADIAL = 160;
 const ANGULAR = 256;
+const SEC_RADIAL = 80;
+const SEC_ANGULAR = 128;
 const TWO_PI = Math.PI * 2;
 
 export const DISC = {
@@ -71,6 +75,11 @@ export const DISC = {
   hotDesat: 1.1,
   // Leave the point pool drawing on top of the surface.
   showPoints: false,
+  // Main 3D view gravitational lensing (render3d-lensing-math.mjs).
+  lensing: true,
+  lensingStrength: 1.0,
+  secondaryImage: true,
+  secondaryBrightness: 0.36,
 };
 
 // ── Shared GLSL ──────────────────────────────────────────────────────────────
@@ -122,6 +131,51 @@ const ORBIT_GLSL = `
     float psi = phi - omegaAt(r) * uTime;
     return vec3(cos(psi), sin(psi), 0.0) * 2.4
          + vec3(0.0, 0.0, log(r / uRin) * 3.1);
+  }
+`;
+
+// Mirrors render3d-lensing-math.mjs (Bozza strong-field + Beloborodov outward).
+const LENSING_GLSL = `
+  float metricF(float r, float M, float Q) {
+    float rr = max(r, 1e-4);
+    return max(1e-4, 1.0 - (2.0 * M) / rr + (Q * Q) / (rr * rr));
+  }
+  float analyticHalf(float b, float M, float bC) {
+    float safeBc = max(bC, 1e-5);
+    float x = min(0.99995, safeBc / max(b, safeBc * 1.00005));
+    return 1.5707963267948966 - 0.5 * log(1.0 - x) + ((2.0 * M) / safeBc - 0.5) * x - 0.0855 * x * x;
+  }
+  float analyticOut(float b, float r, float M, float Q) {
+    float rr = max(r, 1e-4);
+    float f = metricF(rr, M, Q);
+    float sinA = min(1.0, b * sqrt(f) / rr);
+    float cosA = sqrt(max(0.0, 1.0 - sinA * sinA));
+    float cosPsi = clamp(1.0 - (1.0 - cosA) / f, -1.0, 1.0);
+    return acos(cosPsi);
+  }
+  float lensingImpactParam(float r, float psi, float M, float Q, float bC) {
+    float rr = max(r, 1e-4);
+    float safeBc = max(bC, 1e-5);
+    float pTarget = clamp(psi, 0.0, 6.283185307179586);
+    float f = metricF(rr, M, Q);
+    float sqrtF = sqrt(f);
+    float bMax = max(safeBc * 1.0002, rr / sqrtF);
+    float psiSplit = analyticOut(bMax, rr, M, Q);
+    if (pTarget <= psiSplit) {
+      float cosA = 1.0 - (1.0 - cos(pTarget)) * f;
+      float sinA = sqrt(max(0.0, 1.0 - cosA * cosA));
+      return rr * sinA / sqrtF;
+    }
+    float lo = log(1e-4 * safeBc);
+    float hi = log(max(2e-4 * safeBc, bMax - safeBc));
+    for (int i = 0; i < 12; i++) {
+      float mid = 0.5 * (lo + hi);
+      float b = safeBc + exp(mid);
+      float p = 2.0 * analyticHalf(b, M, safeBc) - analyticOut(b, rr, M, Q);
+      if (p > pTarget) lo = mid;
+      else hi = mid;
+    }
+    return safeBc + exp(0.5 * (lo + hi));
   }
 `;
 
@@ -179,13 +233,18 @@ function lutTexture() {
 }
 
 // ── Material ─────────────────────────────────────────────────────────────────
-function discMaterial() {
+function discMaterial(isSecondary) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uRin: { value: 6 }, uRout: { value: 26 },
-      uM: { value: 1 }, uAabs: { value: 0 }, uSpin: { value: 1 },
+      uM: { value: 1 }, uQ: { value: 0 }, uAabs: { value: 0 }, uSpin: { value: 1 },
       uTime: { value: 0 },
       uObs: { value: new THREE.Vector3(0, 0, 1) },
+      uBcrit: { value: Math.sqrt(27) },
+      uCamDist: { value: 80 },
+      uLensBlend: { value: 0 },
+      uImageSign: { value: isSecondary ? -1.0 : 1.0 },
+      uSecGain: { value: DISC.secondaryBrightness },
       uTnorm: { value: 1 },
       uRel: { value: 1 },
       uGExp: { value: DISC.gExp },
@@ -200,10 +259,15 @@ function discMaterial() {
     vertexShader: `
       ${NOISE_GLSL}
       ${ORBIT_GLSL}
+      ${LENSING_GLSL}
+      uniform vec3 uObs;
+      uniform float uQ, uBcrit, uCamDist, uLensBlend, uImageSign;
       uniform float uFlare, uTurb;
       varying float vU;
       varying float vR;
       varying vec2 vXY;
+      varying float vLensedBScale;
+      varying float vBApp;
       void main() {
         vU = position.x;
         float phi = position.y * 6.283185307179586;
@@ -215,18 +279,58 @@ function discMaterial() {
         // Flared scale height h = uFlare * r, corrugated by the same field the
         // fragment stage shades with so the warp and the filaments line up.
         float z = uFlare * r * (turb(gasPoint(r, phi) * 0.6) - 0.5) * 2.0 * uTurb;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(vXY, z, 1.0);
+        vec3 pFlat = vec3(vXY, z);
+        float sLos = dot(pFlat, uObs);
+        vec3 pPerp = pFlat - sLos * uObs;
+        float bFlat = length(pPerp);
+        vec3 pFinal = pFlat;
+        vLensedBScale = 1.0;
+        vBApp = bFlat;
+        if (uLensBlend > 0.001) {
+          vec3 skyUpRaw = vec3(0.0, 0.0, 1.0) - uObs.z * uObs;
+          float skyUpLen = length(skyUpRaw);
+          vec3 skyUp = skyUpLen > 1e-4 ? skyUpRaw / skyUpLen : vec3(0.0, 1.0, 0.0);
+          vec3 uPerp = bFlat > 1e-4 ? pPerp / bFlat : skyUp;
+          float cosPsi = clamp(sLos / max(length(pFlat), 1e-4), -1.0, 1.0);
+          float psi = acos(cosPsi);
+          float sinI = length(uObs.xy);
+          vec3 spinRaw = cross(vec3(0.0, 0.0, 1.0), uObs);
+          float spinLen = length(spinRaw);
+          vec3 eSpin = spinLen > 1e-3 ? spinRaw / spinLen : vec3(1.0, 0.0, 0.0);
+          if (uImageSign > 0.0) {
+            float bApp = lensingImpactParam(r, psi, uM, uQ, uBcrit);
+            float persp = clamp((uCamDist - sLos) / max(uCamDist, 1e-3), 0.25, 2.2);
+            float bWorld = mix(bFlat, bApp * persp, uLensBlend);
+            float spinShift = -uSpin * uAabs * 1.4 * sinI * (uBcrit / max(bApp, uBcrit)) * uLensBlend * persp;
+            pFinal = sLos * uObs + uPerp * bWorld + eSpin * spinShift;
+            vLensedBScale = mix(1.0, bApp / max(bFlat, 0.05 * r), uLensBlend);
+            vBApp = bApp;
+          } else {
+            float psiSec = 6.283185307179586 - psi;
+            float bSec = lensingImpactParam(r, psiSec, uM, uQ, uBcrit);
+            float sLosSec = min(sLos, -0.5 * uRin);
+            float perspSec = clamp((uCamDist - sLosSec) / max(uCamDist, 1e-3), 0.25, 2.2);
+            float spinShiftSec = -uSpin * uAabs * 1.4 * sinI * (uBcrit / max(bSec, uBcrit)) * uLensBlend * perspSec;
+            pFinal = sLosSec * uObs - uPerp * (bSec * perspSec) + eSpin * spinShiftSec;
+            vLensedBScale = -(bSec / max(bFlat, 0.05 * r));
+            vBApp = bSec;
+          }
+        }
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(pFinal, 1.0);
       }
     `,
     fragmentShader: `
       ${NOISE_GLSL}
       ${ORBIT_GLSL}
       uniform vec3 uObs;
+      uniform float uBcrit, uLensBlend, uImageSign, uSecGain;
       uniform float uTnorm, uRel, uGExp, uBright, uTurb, uGamma, uMaxI, uDesat;
       uniform sampler2D uLUT;
       varying float vU;
       varying float vR;
       varying vec2 vXY;
+      varying float vLensedBScale;
+      varying float vBApp;
 
       void main() {
         float r = vR;
@@ -242,10 +346,9 @@ function discMaterial() {
         float den = r * r * r - 3.0 * uM * r * r + 2.0 * uAabs * sqM * r15;
         float ut = (r15 + uAabs * sqM) / sqrt(max(den, 1e-5));
         float om = omegaAt(r);
-        // b = (x n_y - y n_x) is the photon's L/E for a straight ray to the
-        // observer. Omega*b stays below 1 for any r > M, but the max() keeps a
-        // degenerate camera from producing a divide by zero.
-        float b = vXY.x * uObs.y - vXY.y * uObs.x;
+        // b = (x n_y - y n_x) scaled by the lensed impact-parameter ratio
+        // (negative on the secondary image wrapping around the opposite side).
+        float b = (vXY.x * uObs.y - vXY.y * uObs.x) * vLensedBScale;
         float g = 1.0 / max(ut * (1.0 - om * b), 1e-3);
         g = mix(1.0, g, uRel);
 
@@ -258,6 +361,9 @@ function discMaterial() {
         // Stefan-Boltzmann in the observed frame: one quantity sets both how
         // bright and how blue a patch is.
         float I = pow(max(Tobs, 0.0), uGExp) * dens * uBright;
+        if (uImageSign < 0.0) {
+          I *= uSecGain * uLensBlend * smoothstep(uBcrit * 1.002, uBcrit * 1.08, vBApp);
+        }
         // Fade both rims so the annulus has no cut edge.
         I *= smoothstep(0.0, 0.05, vU) * (1.0 - smoothstep(0.88, 1.0, vU));
         I = min(I, uMaxI);
@@ -280,9 +386,11 @@ function discMaterial() {
 }
 
 // ── One disc (primary or companion) ──────────────────────────────────────────
+const _camRel = new THREE.Vector3();
+
 class DiscSurface {
   constructor(scene) {
-    this.mat = discMaterial();
+    this.mat = discMaterial(false);
     this.mesh = new THREE.Mesh(annulusGeometry(RADIAL, ANGULAR), this.mat);
     // Every vertex is placed in the shader, so the CPU-side bounds are
     // meaningless and Three would cull the disc from most camera angles.
@@ -290,11 +398,46 @@ class DiscSurface {
     this.mesh.renderOrder = 6;
     this.mesh.visible = false;
     scene.add(this.mesh);
+
+    this.secMat = discMaterial(true);
+    this.secMesh = new THREE.Mesh(annulusGeometry(SEC_RADIAL, SEC_ANGULAR), this.secMat);
+    this.secMesh.frustumCulled = false;
+    this.secMesh.renderOrder = 5;
+    this.secMesh.visible = false;
+    scene.add(this.secMesh);
   }
 
-  hide() { this.mesh.visible = false; }
+  hide() {
+    this.mesh.visible = false;
+    this.secMesh.visible = false;
+  }
 
-  update(sim, host, disc, obs) {
+  _syncUniforms(mat, rIn, rOut, host, sim, obs, bCrit, camDist, lensBlend, tNorm, isBH) {
+    const u = mat.uniforms;
+    u.uRin.value = rIn;
+    u.uRout.value = rOut;
+    u.uM.value = Math.max(1e-6, host.M);
+    u.uQ.value = Math.abs(host.Q || 0);
+    u.uAabs.value = Math.abs(host.a || 0);
+    u.uSpin.value = (host.a || 0) >= 0 ? 1 : -1;   // matches spawnParticle()
+    u.uRel.value = isBH ? 1 : 0;
+    u.uTime.value = sim.t;
+    u.uObs.value.copy(obs);
+    u.uBcrit.value = bCrit;
+    u.uCamDist.value = camDist;
+    u.uLensBlend.value = lensBlend;
+    u.uSecGain.value = DISC.secondaryBrightness;
+    u.uTnorm.value = tNorm;
+    u.uGExp.value = DISC.gExp;
+    u.uBright.value = DISC.brightness;
+    u.uTurb.value = DISC.turbulence;
+    u.uFlare.value = DISC.flare;
+    u.uGamma.value = DISC.colorGamma;
+    u.uMaxI.value = DISC.maxIntensity;
+    u.uDesat.value = DISC.hotDesat;
+  }
+
+  update(sim, host, disc, camPos) {
     const phys = window.KNphysics;
     if (!phys || !disc || !disc.enabled || !host) { this.hide(); return false; }
 
@@ -312,26 +455,38 @@ class DiscSurface {
     const rOut = disc.outerR;
     if (!(rOut > rIn * 1.08)) { this.hide(); return false; }
 
-    const u = this.mat.uniforms;
-    u.uRin.value = rIn;
-    u.uRout.value = rOut;
-    u.uM.value = Math.max(1e-6, host.M);
-    u.uAabs.value = Math.abs(host.a || 0);
-    u.uSpin.value = (host.a || 0) >= 0 ? 1 : -1;   // matches spawnParticle()
-    u.uRel.value = isBH ? 1 : 0;
-    u.uTime.value = sim.t;
-    u.uObs.value.copy(obs);
-    u.uTnorm.value = ntPeak(rIn);
-    u.uGExp.value = DISC.gExp;
-    u.uBright.value = DISC.brightness;
-    u.uTurb.value = DISC.turbulence;
-    u.uFlare.value = DISC.flare;
-    u.uGamma.value = DISC.colorGamma;
-    u.uMaxI.value = DISC.maxIntensity;
-    u.uDesat.value = DISC.hotDesat;
+    _camRel.set(camPos.x - host.cx, camPos.y - host.cy, camPos.z);
+    let camDist = _camRel.length();
+    if (camDist < 1e-6) {
+      _obs.set(0, 0, 1);
+      camDist = 1;
+    } else {
+      _obs.copy(_camRel).divideScalar(camDist);
+    }
+    const sinI = Math.hypot(_obs.x, _obs.y);
+    const bCrit = isBH ? criticalImpactParam(host.M, host.Q || 0) : 1;
+    const lensBlend = lensingBlendFactor({
+      isBH,
+      enabled: DISC.lensing,
+      strength: DISC.lensingStrength,
+      sinI,
+      camDist,
+      bCrit,
+    });
+    const tNorm = ntPeak(rIn);
 
+    this._syncUniforms(this.mat, rIn, rOut, host, sim, _obs, bCrit, camDist, lensBlend, tNorm, isBH);
     this.mesh.position.set(host.cx, host.cy, 0);
     this.mesh.visible = true;
+
+    const showSec = lensBlend > 0.01 && DISC.secondaryImage && isBH;
+    if (showSec) {
+      this._syncUniforms(this.secMat, rIn, rOut, host, sim, _obs, bCrit, camDist, lensBlend, tNorm, isBH);
+      this.secMesh.position.set(host.cx, host.cy, 0);
+      this.secMesh.visible = true;
+    } else {
+      this.secMesh.visible = false;
+    }
     return true;
   }
 
@@ -339,6 +494,9 @@ class DiscSurface {
     if (this.mesh.parent) this.mesh.parent.remove(this.mesh);
     this.mesh.geometry.dispose();
     this.mat.dispose();
+    if (this.secMesh.parent) this.secMesh.parent.remove(this.secMesh);
+    this.secMesh.geometry.dispose();
+    this.secMat.dispose();
   }
 }
 
@@ -386,18 +544,10 @@ export class GpuDiscLayer {
       if (pool && pool.obj) pool.obj.visible = true;
       return;
     }
-    // The observer direction is the camera offset from the view target, which
-    // is the pan-independent part of the rig (see applyCamera in render3d.mjs).
-    _obs.set(
-      R.camera.position.x + sim.view.ox,
-      R.camera.position.y + sim.view.oy,
-      R.camera.position.z,
-    );
-    if (_obs.lengthSq() < 1e-12) _obs.set(0, 0, 1);
-    _obs.normalize();
-
-    const a = this.primary.update(sim, primaryHost(sim), sim.disc, _obs);
-    const b = this.companion.update(sim, companionHost(sim), sim.disc2, _obs);
+    // Pass world-space camera position so each host (primary or binary
+    // companion) computes its own inclination and distance.
+    const a = this.primary.update(sim, primaryHost(sim), sim.disc, R.camera.position);
+    const b = this.companion.update(sim, companionHost(sim), sim.disc2, R.camera.position);
     // The pool draws the same gas; leaving both on doubles the emission.
     if (pool && pool.obj) pool.obj.visible = DISC.showPoints || !(a || b);
   }

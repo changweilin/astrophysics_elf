@@ -90,6 +90,81 @@ function stripThinking(text) {
   return out.trim();
 }
 
+// ORCH4: stateful streaming filter that strips <think>...</think> blocks even
+// when tag characters are split across arbitrary token chunks.
+export function createThinkFilter() {
+  const OPEN = '<think>';
+  const CLOSE = '</think>';
+  let inThink = false;
+  let pending = '';
+  let sawOutput = false;
+
+  function longestPrefixOverlap(buf, tag) {
+    const low = buf.toLowerCase();
+    const maxLen = Math.min(buf.length, tag.length - 1);
+    for (let len = maxLen; len > 0; len--) {
+      if (low.endsWith(tag.slice(0, len))) return len;
+    }
+    return 0;
+  }
+
+  return {
+    push(chunk) {
+      if (!chunk) return '';
+      pending += String(chunk);
+      let out = '';
+      while (pending.length) {
+        const low = pending.toLowerCase();
+        if (inThink) {
+          const closeIdx = low.indexOf(CLOSE);
+          if (closeIdx >= 0) {
+            pending = pending.slice(closeIdx + CLOSE.length);
+            inThink = false;
+            continue;
+          }
+          // Discard everything except a potential trailing partial </think>.
+          const keep = longestPrefixOverlap(pending, CLOSE);
+          pending = keep ? pending.slice(pending.length - keep) : '';
+          break;
+        } else {
+          const openIdx = low.indexOf(OPEN);
+          if (openIdx >= 0) {
+            out += pending.slice(0, openIdx);
+            pending = pending.slice(openIdx + OPEN.length);
+            inThink = true;
+            continue;
+          }
+          const keep = longestPrefixOverlap(pending, OPEN);
+          const safeLen = pending.length - keep;
+          if (safeLen > 0) {
+            out += pending.slice(0, safeLen);
+            pending = keep ? pending.slice(safeLen) : '';
+          }
+          break;
+        }
+      }
+      if (!sawOutput && out) {
+        out = out.replace(/^\s+/, '');
+        if (out) sawOutput = true;
+      }
+      return out;
+    },
+    flush() {
+      if (inThink) {
+        pending = '';
+        return '';
+      }
+      let out = pending;
+      pending = '';
+      if (!sawOutput && out) {
+        out = out.replace(/^\s+/, '');
+        if (out) sawOutput = true;
+      }
+      return out;
+    },
+  };
+}
+
 // Whether an Ollama call (from this backend's chat, OR a wiki-kb write like
 // translate/generate/embed -- see ../../wiki-kb/lib/ollama-gate.mjs) is
 // currently in flight, so the health endpoint can report the backend as busy
@@ -140,13 +215,22 @@ export async function chatStream({ model, messages, signal, optionOverrides, req
 
     let full = '';
     let stats = { promptTokens: 0, completionTokens: 0, doneReason: 'stop' };
+    const thinkFilter = createThinkFilter();
 
     await readNdjson(res.body, (obj) => {
       if (obj.message && typeof obj.message.content === 'string' && obj.message.content) {
-        full += obj.message.content;
-        onToken(obj.message.content);
+        const clean = thinkFilter.push(obj.message.content);
+        if (clean) {
+          full += clean;
+          onToken(clean);
+        }
       }
       if (obj.done) {
+        const tail = thinkFilter.flush();
+        if (tail) {
+          full += tail;
+          onToken(tail);
+        }
         stats = {
           promptTokens: obj.prompt_eval_count || 0,
           completionTokens: obj.eval_count || 0,

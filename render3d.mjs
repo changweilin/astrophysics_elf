@@ -1901,6 +1901,7 @@ import * as THREE from './vendor/three.module.js';
     S.add(bh);
     const ergo = { mesh: null, key: '' };
     const jets = [];
+    mini.pools = { line, disc, sprite, label, jets };
     for (const dir of [1, -1]) {
       const cone = new THREE.Mesh(new THREE.CylinderGeometry(1, 0.2, 1, 20, 1, true), new THREE.MeshBasicMaterial({
         color: threeColor('oklch(0.80 0.17 285)'), transparent: true, opacity: 0.16,

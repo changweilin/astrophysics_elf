@@ -26,7 +26,7 @@ import {
   refreshInstalled, installedModels, pickModel, resolveRequestedModel, getGlobalOverride,
 } from './lib/model-resolver.mjs';
 import {
-  shouldSummarize, summarizeConversation, usageFraction, estimateTokens,
+  shouldSummarize, summarizeConversation, summarizeTiered, usageFraction, estimateTokens,
 } from './lib/context.mjs';
 import {
   getOrCreateSession, getSession, appendMessage, restartWithSummary, deleteSession, sessionCount,
@@ -351,11 +351,11 @@ async function handleChat(req, res) {
     if (!isolated && shouldSummarize(model, baseSystem, priorMessages, message, session ? session.lastPromptTokens : 0)) {
       sse(res, 'summary', { state: 'start', lang });
       try {
-        const merged = await summarizeConversation(model, lang, priorMessages, priorSummary);
-        restartWithSummary(session, merged);
+        const { summary: merged, kept } = await summarizeTiered(model, lang, priorMessages, priorSummary);
+        restartWithSummary(session, merged, kept);
         priorMessages = session.messages;
         priorSummary = session.summary;
-        sse(res, 'summary', { state: 'done', summary: merged, summaryCount: session.summaryCount });
+        sse(res, 'summary', { state: 'done', summary: merged, summaryCount: session.summaryCount, keptMessages: kept.length });
       } catch (e) {
         // Summarization failure shouldn't kill the chat; drop oldest turns instead.
         session.messages = session.messages.slice(-4);

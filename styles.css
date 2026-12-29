@@ -1693,6 +1693,215 @@ html, body {
 .fs-split.is-splitting .fs-divider { background: oklch(0.24 0.04 75 / 0.5); }
 .fs-split.is-splitting .fs-divider::after { background: oklch(0.82 0.12 75 / 0.9); }
 
+/* ==========================================================================
+   Canvas-First Layout & Glassmorphic Instrument Chrome (muted, never neon)
+   ========================================================================== */
+.app {
+  grid-template-columns: 1fr;
+  grid-template-rows: 42px 1fr 48px;
+}
+.topbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  z-index: 40;
+}
+.viewport {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.bottom {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  grid-template-columns: auto 1fr;
+  z-index: 40;
+}
+
+.topbar-panels {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kn-chrome-btn {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: oklch(0.14 0.012 255 / 0.85);
+  color: var(--fg-2);
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.kn-chrome-btn:hover {
+  border-color: var(--line-2);
+  color: var(--fg-1);
+}
+.kn-chrome-btn.on {
+  background: oklch(0.20 0.025 235 / 0.85);
+  border-color: oklch(0.50 0.06 230 / 0.65);
+  color: var(--fg-0);
+}
+.kn-about-btn {
+  padding: 4px 8px;
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+/* Floating glassmorphic side drawers */
+.panel.left,
+.panel.right {
+  position: fixed;
+  top: 50px;
+  bottom: 56px;
+  width: 312px;
+  z-index: 30;
+  border: 1px solid oklch(0.28 0.016 255 / 0.55);
+  border-radius: 6px;
+  background: oklch(0.11 0.014 255 / 0.84);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px oklch(0.03 0.01 255 / 0.55);
+}
+.panel.left  { left: 10px; }
+.panel.right { right: 10px; }
+
+/* Keep HUD overlays clear of open drawers */
+.overlay-tl, .overlay-bl { transition: left 180ms ease; }
+.overlay-tr, .overlay-br { transition: right 180ms ease; }
+.app.left-open  .overlay-tl,
+.app.left-open  .overlay-bl { left: 332px; }
+.app.right-open .overlay-tr,
+.app.right-open .overlay-br { right: 332px; }
+
+/* Compact 2-column preset grid (§00 Quick Presets) */
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.preset-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: oklch(0.14 0.012 255 / 0.72);
+  color: var(--fg-1);
+  font-family: var(--mono);
+  font-size: 10px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.preset-pill:hover {
+  border-color: oklch(0.50 0.05 230 / 0.65);
+  background: oklch(0.19 0.02 245 / 0.85);
+}
+.preset-pill .ico {
+  flex: 0 0 auto;
+  color: var(--amber);
+  font-size: 11px;
+}
+.preset-pill .nm {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* HUD popover menus (LAYERS / SCOPES) */
+.kn-pop-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.kn-pop-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: oklch(0.12 0.014 255 / 0.82);
+  backdrop-filter: blur(10px);
+  color: var(--fg-1);
+  cursor: pointer;
+}
+.kn-pop-trigger:hover { border-color: var(--line-2); }
+.kn-pop-trigger.on {
+  border-color: oklch(0.52 0.06 230 / 0.7);
+  background: oklch(0.19 0.024 240 / 0.9);
+  color: var(--fg-0);
+}
+.kn-pop-cnt {
+  color: var(--fg-3);
+  font-size: 9px;
+}
+.kn-pop-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  min-width: 224px;
+  padding: 8px;
+  border-radius: 5px;
+  border: 1px solid oklch(0.30 0.018 255 / 0.65);
+  background: oklch(0.11 0.015 255 / 0.92);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 28px oklch(0.03 0.01 255 / 0.65);
+  z-index: 50;
+}
+.kn-pop-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.kn-pop-grid button {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+/* About modal */
+.kn-about-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: oklch(0.05 0.01 255 / 0.62);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.kn-about-modal {
+  width: min(440px, 92vw);
+  border-radius: 6px;
+  border: 1px solid oklch(0.30 0.018 255 / 0.7);
+  background: oklch(0.12 0.014 255 / 0.96);
+  box-shadow: 0 18px 44px oklch(0.02 0.01 255 / 0.72);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.kn-about-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--fg-2);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
 .hint-pill {
   display: inline-flex; align-items: center; gap: 4px;
   font-family: var(--mono);

@@ -940,8 +940,44 @@ function LeftPanel({ sim, force }) {
     force();
   }
 
+  function applyPreset(pr) {
+    sim.params.M = 1;                 // geometry stays in units of M
+    sim.params.Msun = pr.Msun;        // physical mass (solar) — drives class
+    sim.params.Q = pr.Q; sim.params.a = pr.a;  // dimensionless Q/M, a/M
+    sim.params.type = pr.type || 'bh';
+    sim.params.age = 0; sim.params.Z = 0.5;     // ms/giant: start at ZAMS / solar
+    const ds = phys.deriveStellar(sim.params.type, pr.Msun, { age: 0, Z: 0.5 });
+    if (ds) { sim.params.R_star = ds.R_star; sim.params.T_eff = ds.T_eff; sim.params._stellarTouched = false; }
+    else {
+      sim.params._stellarTouched = (pr.R_star != null || pr.T_eff != null);
+      if (pr.R_star != null) sim.params.R_star = pr.R_star;
+      if (pr.T_eff != null) sim.params.T_eff = pr.T_eff;
+    }
+    if (pr.B != null) sim.params.B = pr.B;
+    if (pr.disc != null) window.KNSim.setDiscEnabled(sim, 'central', pr.disc);
+    if (sim.binary) sim.binary.M2 = Math.max(0.01, (sim.binary.M2sun || 8) / Math.max(0.01, pr.Msun));
+    sim.view.scale = phys.VIEW_SCALES[phys.uiCategory(pr.type || 'bh')];
+    force();
+  }
+
   return (
     <div className="panel left">
+      <div className="section preset-section">
+        <div className="section-head">
+          <h3>{tr('Quick Presets', '快速預設')}</h3>
+          <span className="idx">§00</span>
+        </div>
+        <div className="preset-grid">
+          {PRESETS.map((pr, i) => (
+            <button key={i} className="preset-pill" onClick={() => applyPreset(pr)}
+              title={`${tr(pr.name, pr.name_zh)} · ${tr(pr.tag, pr.tag_zh)}`}>
+              <span className="ico">{pr.glyph}</span>
+              <span className="nm">{tr(pr.name, pr.name_zh)}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="section">
         <div className="section-head">
           <h3>{activeBody === 'central'
@@ -1164,42 +1200,6 @@ function LeftPanel({ sim, force }) {
             <span className="k">{tr('Σ swallowed', 'Σ 吞噬量')}</span>
             <span className="v">{aDisc.totalAccreted}</span>
           </div>
-        </div>
-      </div>
-
-      <div className="section">
-        <div className="section-head">
-          <h3>{tr('Preset Configurations', '預設組態')}</h3>
-          <span className="idx">§06</span>
-        </div>
-        <div className="obj-pick">
-          {PRESETS.map((pr, i) => (
-            <button key={i} className="opt"
-              onClick={() => { sim.params.M = 1;                 // geometry stays in units of M
-                               sim.params.Msun = pr.Msun;        // physical mass (solar) — drives class
-                               sim.params.Q = pr.Q; sim.params.a = pr.a;  // dimensionless Q/M, a/M
-                               sim.params.type = pr.type || 'bh';
-                               sim.params.age = 0; sim.params.Z = 0.5;     // ms/giant: start at ZAMS / solar
-                               // ms & giant surfaces are derived from mass; wd/ns honour the preset's value.
-                               const ds = phys.deriveStellar(sim.params.type, pr.Msun, { age: 0, Z: 0.5 });
-                               if (ds) { sim.params.R_star = ds.R_star; sim.params.T_eff = ds.T_eff; sim.params._stellarTouched = false; }
-                               else {
-                                 sim.params._stellarTouched = (pr.R_star != null || pr.T_eff != null);
-                                 if (pr.R_star != null) sim.params.R_star = pr.R_star;
-                                 if (pr.T_eff != null) sim.params.T_eff = pr.T_eff;
-                               }
-                               if (pr.B != null) sim.params.B = pr.B;
-                               // A preset's disc state is an explicit choice — record it as
-                               // the remembered preference (same funnel as the toggle).
-                               if (pr.disc != null) window.KNSim.setDiscEnabled(sim, 'central', pr.disc);
-                               if (sim.binary) sim.binary.M2 = Math.max(0.01, (sim.binary.M2sun || 8) / Math.max(0.01, pr.Msun));
-                               sim.view.scale = phys.VIEW_SCALES[phys.uiCategory(pr.type || 'bh')];
-                               force(); }}>
-              <span className="ico">{pr.glyph}</span>
-              <span className="nm">{tr(pr.name, pr.name_zh)}</span>
-              <span className="st">{tr(pr.tag, pr.tag_zh)}</span>
-            </button>
-          ))}
         </div>
       </div>
     </div>

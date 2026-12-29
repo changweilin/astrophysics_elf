@@ -100,6 +100,11 @@ export const config = {
     // Full vector scan up to this many embedded chunks; above it, vectors only
     // rerank the BM25 candidates (bounded latency on large corpora).
     scanMaxChunks: envNum('WKB_SCAN_MAX_CHUNKS', 60000),
+    // RET3: IVF coarse-quantization vector search ('auto' uses IVF when
+    // ivf_centroids is populated and embedded > scanMaxChunks; 'on'/'off' force).
+    ivf: envStr('WKB_IVF', 'auto'),
+    ivfNprobe: envNum('WKB_IVF_NPROBE', 16),
+    ivfCandidates: envNum('WKB_IVF_CANDIDATES', 400),
     wBm25: envNum('WKB_W_BM25', 0.45),
     wVec: envNum('WKB_W_VEC', 0.55),
     // Fusion strategy: 'rrf' (default) = weighted Reciprocal Rank Fusion over
@@ -139,6 +144,9 @@ export const config = {
     graphReserve: envNum('WKB_GRAPH_RESERVE', 1),
     pprAlpha: envNum('WKB_PPR_ALPHA', 0.5),
     pprIters: envNum('WKB_PPR_ITERS', 15),
+    // KG1: relation-typed edge weights + stub-hub damping in graph-rank.mjs
+    // ('on' = weighted PPR; 'off' = legacy unweighted PPR for A/B).
+    graphEdgeWeights: envStr('WKB_GRAPH_EDGE_WEIGHTS', 'on'),
     // QROUTE (lib/query-route.mjs): per-query routing of the graph channel so a
     // plain definitional lookup does not pay for PPR + multi-hop expansion.
     //   'off'     never classify (byte-identical to pre-QROUTE retrieval)

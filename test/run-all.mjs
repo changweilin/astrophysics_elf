@@ -1,16 +1,22 @@
 /* One entry point for every suite in the repo, so `npm test` and CI run the
  * same list and nothing can be orphaned by forgetting to extend a shell chain.
  *
- *   node test/run-all.mjs           fast tier (the gate; ~5 s)
- *   node test/run-all.mjs --all     fast + slow acceptance tier (~1 min)
- *   node test/run-all.mjs --slow    slow tier only
- *   node test/run-all.mjs --list    print the plan without running it
+ *   node test/run-all.mjs            fast tier in parallel (the gate; ~2-3 s)
+ *   node test/run-all.mjs --all      fast + slow acceptance tier
+ *   node test/run-all.mjs --slow     slow tier only
+ *   node test/run-all.mjs --bench    manual performance benchmark tier
+ *   node test/run-all.mjs --verbose  print full stdout even for passing suites
+ *   node test/run-all.mjs --list     print the plan without running it
  *
- * Tiers exist only for wall-clock: `fast` is what every push must pass,
- * `slow` integrates a few hundred swarm bodies for thousands of steps and is
- * gated per-branch in CI rather than on every commit.
+ * Must-Keep Invariants preserved:
+ *   - All 6 root demo suites (physics, interaction, pace-fit, render-smoke,
+ *     transient, structure-nbody)
+ *   - All 26 CONSERVATION-LEDGER physics benchmarks
+ *   - Consolidated facade smoke assertions (full-physics/facade-smoke.test.mjs)
+ *   - Lensing sky-heading (<= 0.16 deg) and LUT byte-parity gates
  */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -25,28 +31,26 @@ const SUITES = [
   { tier: 'fast', name: 'transient (binary-event render)', file: 'test/transient.test.mjs' },
   { tier: 'slow', name: 'structure N-body acceptance', file: 'test/structure-nbody.test.mjs' },
 
-  // High-fidelity core: the threshold gate plus the facade smoke runners.
-  // The samples assert nothing beyond "the facade still runs and prints
-  // finite numbers", but that is exactly what silently rots when the engine
-  // moves — nothing used to execute them.
+  // High-fidelity core: conservation gate + consolidated facade smoke + sky gate.
   { tier: 'fast', name: 'full-physics benchmarks (CONSERVATION-LEDGER)', file: 'full-physics/run-benchmarks.mjs' },
-  { tier: 'fast', name: 'sample: engine facade', file: 'full-physics/run-sample.mjs' },
-  { tier: 'fast', name: 'sample: advanced models', file: 'full-physics/run-advanced-models-sample.mjs' },
-  { tier: 'fast', name: 'sample: binary inspiral', file: 'full-physics/run-binary-inspiral-sample.mjs' },
-  { tier: 'fast', name: 'sample: horizon crossing', file: 'full-physics/run-horizon-crossing-sample.mjs' },
-  { tier: 'fast', name: 'sample: object catalog + MHD jet', file: 'full-physics/run-object-mhd-sample.mjs' },
-  { tier: 'fast', name: 'sample: rendering prep', file: 'full-physics/run-rendering-prep-sample.mjs' },
-  { tier: 'fast', name: 'sample: units', file: 'full-physics/run-units-sample.mjs' },
-  { tier: 'fast', name: 'sample: lensed sky direction', file: 'full-physics/run-lensing-sky-sample.mjs' },
-  { tier: 'fast', name: 'performance layer benchmark', file: 'full-physics/run-performance-benchmark.mjs' },
-  // Ray tracing at real resolutions: ~7 s and ~20 s.
+  { tier: 'fast', name: 'full-physics facade smoke (consolidated)', file: 'full-physics/facade-smoke.test.mjs', args: ['--test'] },
+  { tier: 'fast', name: 'lensing sky heading gate', file: 'full-physics/run-lensing-sky-sample.mjs' },
+  { tier: 'fast', name: 'WASM lensing parity gate', file: 'full-physics/run-wasm-parity-sample.mjs' },
+  { tier: 'fast', name: '3D disc lensing math gate', file: 'test/lensing-3d.test.mjs' },
+
+  // Slow tier: real-resolution ray tracing + LUT byte-parity / ISCO gates.
   { tier: 'slow', name: 'sample: lensing (ray trace)', file: 'full-physics/run-lensing-sample.mjs' },
-  { tier: 'slow', name: 'sample: deflection LUT', file: 'full-physics/run-lensing-lut-sample.mjs' },
+  { tier: 'slow', name: 'sample: deflection LUT (parity + ISCO)', file: 'full-physics/run-lensing-lut-sample.mjs' },
+
+  // Manual benchmark tier (kept out of fast PR gate to avoid shared-runner jitter).
+  { tier: 'bench', name: 'performance layer benchmark', file: 'full-physics/run-performance-benchmark.mjs' },
 ];
 
 const argv = process.argv.slice(2);
+const verbose = argv.includes('--verbose');
 const tiers = argv.includes('--all') ? ['fast', 'slow']
   : argv.includes('--slow') ? ['slow']
+  : argv.includes('--bench') ? ['bench']
   : ['fast'];
 const plan = SUITES.filter((s) => tiers.includes(s.tier));
 
@@ -55,26 +59,51 @@ if (argv.includes('--list')) {
   process.exit(0);
 }
 
-const t0 = Date.now();
-const failures = [];
-for (const suite of plan) {
-  console.log(`\n=== [${suite.tier}] ${suite.name} — ${suite.file} ===`);
-  const started = Date.now();
-  const r = spawnSync(process.execPath, [join(ROOT, suite.file)], { cwd: ROOT, stdio: 'inherit' });
-  const secs = ((Date.now() - started) / 1000).toFixed(1);
-  if (r.status !== 0) {
-    failures.push(suite.file);
-    console.log(`--- FAIL ${suite.file} (exit ${r.status ?? r.signal}) in ${secs}s`);
-  } else {
-    console.log(`--- ok ${suite.file} in ${secs}s`);
-  }
+function runSuite(suite) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const nodeArgs = [...(suite.args || []), join(ROOT, suite.file)];
+    const child = spawn(process.execPath, nodeArgs, { cwd: ROOT });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('close', (code, signal) => {
+      resolve({
+        suite,
+        code,
+        signal,
+        ok: code === 0,
+        secs: ((Date.now() - started) / 1000).toFixed(1),
+        out,
+      });
+    });
+  });
 }
 
+const t0 = Date.now();
+const concurrency = Math.min(plan.length, Math.max(2, availableParallelism() - 1));
+const queue = plan.slice();
+const results = [];
+
+const workers = Array.from({ length: concurrency }, async () => {
+  for (let suite = queue.shift(); suite; suite = queue.shift()) {
+    const res = await runSuite(suite);
+    results.push(res);
+    const tag = res.ok ? 'PASS' : 'FAIL';
+    console.log(`[${tag}] (${res.secs}s) [${suite.tier}] ${suite.name} — ${suite.file}`);
+    if (!res.ok || verbose) {
+      if (res.out.trim()) console.log(res.out.trimEnd());
+    }
+  }
+});
+await Promise.all(workers);
+
+const failures = results.filter((r) => !r.ok);
 const total = ((Date.now() - t0) / 1000).toFixed(1);
 console.log(`\n${'='.repeat(60)}`);
 if (failures.length) {
-  console.log(`FAIL — ${failures.length}/${plan.length} suites failed in ${total}s:`);
-  for (const f of failures) console.log(`  - ${f}`);
+  console.log(`FAIL — ${failures.length}/${plan.length} suites failed in ${total}s (concurrency=${concurrency}):`);
+  for (const f of failures) console.log(`  - ${f.suite.file} (exit ${f.code ?? f.signal})`);
   process.exit(1);
 }
-console.log(`PASS — ${plan.length}/${plan.length} suites passed in ${total}s (tiers: ${tiers.join(', ')})`);
+console.log(`PASS — ${plan.length}/${plan.length} suites passed in ${total}s (tiers: ${tiers.join(', ')}, concurrency=${concurrency})`);

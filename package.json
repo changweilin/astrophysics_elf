@@ -20,6 +20,7 @@
     "check": "node tools/check-syntax.mjs --quiet",
     "test": "node test/run-all.mjs",
     "test:full": "node test/run-all.mjs --all",
+    "hooks:install": "node tools/install-hooks.mjs",
     "verify": "npm run check && npm test"
   },
   "dependencies": {

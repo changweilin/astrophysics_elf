@@ -166,7 +166,35 @@ function migrate(db) {
   if (!entityCols.includes('category')) {
     db.exec('ALTER TABLE entities ADD COLUMN category TEXT');
   }
+  if (!entityCols.includes('entity_type')) {
+    db.exec('ALTER TABLE entities ADD COLUMN entity_type TEXT');
+  }
+  if (!entityCols.includes('inception')) {
+    db.exec('ALTER TABLE entities ADD COLUMN inception TEXT');
+  }
+  if (!entityCols.includes('discovery')) {
+    db.exec('ALTER TABLE entities ADD COLUMN discovery TEXT');
+  }
+  if (!entityCols.includes('era_year')) {
+    db.exec('ALTER TABLE entities ADD COLUMN era_year INTEGER');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_entities_category ON entities(category)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_entities_era_year ON entities(era_year)');
+  // RET3: IVF coarse-quantization vector index (additive migration).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ivf_centroids(
+      id INTEGER PRIMARY KEY,
+      dim INTEGER NOT NULL,
+      vector BLOB NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0
+    )
+  `);
+  const chunkCols = db.prepare('PRAGMA table_info(chunks)').all().map((c) => c.name);
+  if (!chunkCols.includes('centroid_id')) {
+    db.exec('ALTER TABLE chunks ADD COLUMN centroid_id INTEGER');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_chunks_centroid ON chunks(centroid_id)');
 }
 
 export const now = () => new Date().toISOString();

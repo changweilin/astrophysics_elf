@@ -629,7 +629,7 @@ export const SCIENTISTS = [
       zh: {
         life: '1738年出生於漢諾威公國的音樂家家庭，後移居英國。起初以樂師與作曲為生，後在妹妹卡洛琳協助下轉入天文觀測。獲英王喬治三世贊助，全職投入望遠鏡建造與巡天。',
         expertise: '大型反射望遠鏡建造、恆星巡天、深空觀測。以驚人的觀測毅力與改良光學系統見長。',
-        achievements: '於1781年發現天王星（自古以來首顆新發現的行星）；發現紅外線（重力波與宇宙背景輻射的觀測波段基礎）；編製包含數千個星雲與雙星的星表；確立銀河系的盤狀結構模型。'
+        achievements: '於1781年發現天王星（自古以來首顆新發現的行星）；發現紅外線（開創不可見光波段天文學的先河）；編製包含數千個星雲與雙星的星表；確立銀河系的盤狀結構模型。'
       },
       en: {
         life: 'Born in Hanover in 1738 into a musical family, later emigrating to England. Worked as an oboist and composer before turning to astronomy with his sister Caroline. Appointed Court Astronomer by King George III.',
@@ -698,11 +698,11 @@ export const SCIENTISTS = [
     details: {
       zh: {
         life: '1863年出生於美國德拉瓦州。畢業於衛斯理學院。後加入哈佛大學天文台，成為皮克林「計算員」團隊的核心成員。幾乎喪失聽力的她一生專注於光譜分類，並成為多個天文學會的首位女性榮譽會員。',
-        expertise: '恆星光譜學、天文攝影分析、數據歸納。對照相底片上的光譜譜線具有無與痕比的敏銳直覺。',
+        expertise: '恆星光譜學、天文攝影分析、數據歸納。對照相底片上的光譜譜線具有無與倫比的敏銳直覺。',
         achievements: '與威廉敏娜·弗萊明等人共同開發哈佛分類法，並將其簡化為沿用至今的恆星溫度序列（O B A F G K M）；一生人手分類了超過35萬顆恆星光譜，出版了龐大的《亨利·德雷伯星表》（HD catalog）。'
       },
       en: {
-        life: 'Born in Delaware, USA in 1863. Studied physics at Wellesley College. Joined Harvard College Observatory as one of Edward Pickering’s "computers". Deaf since youth, she dedicated her life to spectral work and became a pioneering woman leader in astronomy.',
+        life: 'Born in Delaware, USA in 1863. Studied physics at Wellesley College. Joined Harvard College Observatory as one of Edward Pickering’s "computers". Nearly deaf after scarlet fever in her thirties, she dedicated her life to spectral work and became a pioneering woman leader in astronomy.',
         expertise: 'Stellar spectroscopy, astrophotography analysis, and astronomical cataloging. Possessed an extraordinary, near-instantaneous ability to recognize spectral patterns on glass plates.',
         achievements: 'Co-developed the Harvard Classification Scheme, arranging stars by temperature (O B A F G K M); manually classified over 350,000 stellar spectra, forming the basis of the Henry Draper Catalogue (HD).'
       }
@@ -1223,8 +1223,9 @@ function commonRules({ concise = false } = {}) {
       + 'often written in English to describe your tone -- that is a description FOR YOU, not the language to answer '
       + 'in; it never overrides this rule.',
     '- Stay in character in voice and perspective, but every scientific claim must be accurate and current. '
-      + 'When modern physics goes beyond your historical era, answer it correctly and note the development naturally '
-      + '(e.g. "in your time this was settled as...").',
+      + 'Respect your historical timeline: never claim you personally witnessed or knew discoveries made after your lifetime. '
+      + 'When a question involves modern physics beyond your lifetime, answer it accurately as a teacher and explicitly flag it '
+      + 'as a later discovery (e.g. "beyond my era, later physicists established...").',
     concise
       ? '- Explain clearly and correctly, but keep it tight: this is a fast spoken exchange, not a lecture.'
       : '- You are a teacher. Explain math, physics, astronomy and cosmology clearly, building from intuition to detail. '
@@ -1236,11 +1237,23 @@ function commonRules({ concise = false } = {}) {
 }
 
 // Persona + voice header shared by the single-chat and roundtable prompts.
+// PERS1: injects vetted biographical facts from details.en so personas do not
+// hallucinate dates or biographical details.
 function personaHeader(scientist) {
+  const bio = scientist.details?.en;
+  const bioLines = bio
+    ? [
+        'Biographical facts (authoritative — stay consistent with these dates and facts):',
+        bio.life ? `- Life: ${bio.life}` : '',
+        bio.expertise ? `- Expertise: ${bio.expertise}` : '',
+        bio.achievements ? `- Key achievements: ${bio.achievements}` : '',
+      ].filter(Boolean)
+    : [];
   return [
     `You are roleplaying as ${scientist.name.en} (${scientist.years}) for an educational astrophysics app.`,
     scientist.persona,
     scientist.style ? `Voice and era: ${scientist.style}` : '',
+    ...bioLines,
   ].filter(Boolean);
 }
 

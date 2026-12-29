@@ -46,6 +46,27 @@ function App() {
   // one place instead of each mounting on its own terms. See drag-move.js.
   const winMgr = knUseWinManager();
 
+  // Canvas-first chrome state: collapsible floating glassmorphic drawers,
+  // About modal, and compact HUD popovers (layers / scopes).
+  const [leftOpen, setLeftOpen] = useS(() => localStorage.getItem('kn_left_open') !== '0');
+  const [rightOpen, setRightOpen] = useS(() => localStorage.getItem('kn_right_open') === '1');
+  const [aboutOpen, setAboutOpen] = useS(false);
+  const [openMenu, setOpenMenu] = useS(null); // 'layers' | 'scopes' | null
+  function toggleLeft() {
+    setLeftOpen((v) => { const n = !v; localStorage.setItem('kn_left_open', n ? '1' : '0'); return n; });
+  }
+  function toggleRight() {
+    setRightOpen((v) => { const n = !v; localStorage.setItem('kn_right_open', n ? '1' : '0'); return n; });
+  }
+  useE(() => {
+    if (!aboutOpen && !openMenu) return;
+    function onEsc(e) {
+      if (e.key === 'Escape') { setAboutOpen(false); setOpenMenu(null); }
+    }
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [aboutOpen, openMenu]);
+
   // Attach / detach the WebGL renderer to the 3D canvas.
   useE(() => {
     if (!use3D) return;
@@ -561,25 +582,53 @@ function App() {
   const phys = window.KNphysics;
   const cls = phys.classify(SIM.params.M, SIM.params.Q, SIM.params.a, SIM.params.type);
 
+  const layerItems = [
+    ['showHorizon',   tr('HORIZON', '視界')],
+    ['showErgo',      tr('ERGO', '動圈')],
+    ['showISCO',      tr('ISCO', 'ISCO')],
+    ['showPhoton',    tr('PHOTON', '光子')],
+    ['showDragField', tr('DRAG', '拖曳')],
+    ['showGW',        tr('GW', '重力波')],
+    ['showLensing',   tr('LENS', '透鏡')],
+    ['showOrbits',    tr('TRAILS', '軌跡')],
+    ['showTidal',     tr('TIDAL', '潮汐')],
+    ['showLabels',    tr('LABELS', '標籤')],
+  ];
+  const activeLayers = layerItems.reduce((n, [k]) => n + (SIM.flags[k] ? 1 : 0), 0);
+  const activeScopes = winMgr.registry.reduce((n, w) => n + (winMgr.open[w.id] ? 1 : 0), 0);
+
   return (
-    <div className="app">
+    <div className={`app${leftOpen ? ' left-open' : ''}${rightOpen ? ' right-open' : ''}`}>
       <div className="topbar">
         <div className="kn-brand">
           <img src="/logos/icon-192.png" alt="" width="24" height="24" />
           <span className="kn-brand-name"><strong>ASTRO ELF</strong><span className="kn-brand-suffix">{tr('BLACK HOLE LAB', '黑洞實驗室')}</span></span>
+        </div>
+        <div className="topbar-panels" role="group" aria-label={tr('Panels', '面板')}>
+          <button className={`kn-chrome-btn${leftOpen ? ' on' : ''}`} onClick={toggleLeft} aria-pressed={leftOpen}>
+            {tr('CONTROLS', '控制')}
+          </button>
+          <button className={`kn-chrome-btn${rightOpen ? ' on' : ''}`} onClick={toggleRight} aria-pressed={rightOpen}>
+            {tr('INSPECTOR', '檢視')}
+          </button>
         </div>
         <div className="topbar-actions">
           <nav className="kn-pagenav" aria-label={tr('Pages', '頁面導覽')}>
             <a className="kn-navbtn" href="library.html" title={tr('Library', '圖書館')} aria-label={tr('Library', '圖書館')}><KNIconBook /></a>
             <a className="kn-navbtn" href="scientists.html" title={tr('Talk with Scientists', '科學家')} aria-label={tr('Scientists', '科學家')}><KNIconScientist /></a>
           </nav>
+          <button className={`kn-chrome-btn kn-about-btn${aboutOpen ? ' on' : ''}`}
+            title={tr('About Astro Elf', '關於 Astro Elf')} aria-label={tr('About', '關於')}
+            onClick={() => setAboutOpen((v) => !v)}>ⓘ</button>
           <LangToggle force={force} />
         </div>
       </div>
 
-      <LeftPanel sim={SIM} force={force} />
+      {leftOpen && <LeftPanel sim={SIM} force={force} />}
 
-      <div className="viewport" style={{ cursor: SIM.placement ? 'crosshair' : SIM.moving ? 'move' : (SIM.aiming && !SIM.aiming.isAiming) ? 'grab' : 'default' }}>
+      <div className="viewport"
+        onMouseDown={() => { if (openMenu) setOpenMenu(null); }}
+        style={{ cursor: SIM.placement ? 'crosshair' : SIM.moving ? 'move' : (SIM.aiming && !SIM.aiming.isAiming) ? 'grab' : 'default' }}>
         <canvas ref={canvasRef} style={{ display: use3D ? 'none' : 'block' }} />
         <canvas ref={canvas3dRef} style={{ display: use3D ? 'block' : 'none' }} />
         <div className="overlay-tl">
@@ -614,22 +663,49 @@ function App() {
             {SIM.params.type && SIM.params.type !== 'bh' && <> · R★=<b>{(SIM.params.R_star || 3).toFixed(2)}</b></>}
           </div>
         </div>
-        <div className="overlay-bl">
-          <WindowDock mgr={winMgr} />
+        <div className="overlay-bl" onMouseDown={(e) => e.stopPropagation()}>
           <div className="obl-row">
-          <div className="view-toggles">
-            <ToggleBtn label={tr('HORIZON', '視界')}  k="showHorizon" sim={SIM} force={force} />
-            <ToggleBtn label={tr('ERGO', '動圈')}     k="showErgo" sim={SIM} force={force} />
-            <ToggleBtn label={tr('ISCO', 'ISCO')}     k="showISCO" sim={SIM} force={force} />
-            <ToggleBtn label={tr('PHOTON', '光子')}   k="showPhoton" sim={SIM} force={force} />
-            <ToggleBtn label={tr('DRAG', '拖曳')}     k="showDragField" sim={SIM} force={force} />
-            <ToggleBtn label={tr('GW', '重力波')}     k="showGW" sim={SIM} force={force} />
-            <ToggleBtn label={tr('LENS', '透鏡')}     k="showLensing" sim={SIM} force={force} />
-            <ToggleBtn label={tr('TRAILS', '軌跡')}   k="showOrbits" sim={SIM} force={force} />
-            <ToggleBtn label={tr('TIDAL', '潮汐')}    k="showTidal" sim={SIM} force={force} />
-            <ToggleBtn label={tr('LABELS', '標籤')}   k="showLabels" sim={SIM} force={force} />
-          </div>
-          <FrameLock sim={SIM} force={force} />
+            <div className="kn-pop-wrap">
+              <button className={`kn-pop-trigger${openMenu === 'layers' ? ' on' : ''}`}
+                aria-expanded={openMenu === 'layers'}
+                onClick={() => setOpenMenu((m) => m === 'layers' ? null : 'layers')}>
+                {tr('LAYERS', '圖層')} <span className="kn-pop-cnt">{activeLayers}/{layerItems.length}</span>
+              </button>
+              {openMenu === 'layers' && (
+                <div className="kn-pop-menu" role="menu" aria-label={tr('Display layers', '顯示圖層')}>
+                  <div className="kn-pop-grid view-toggles">
+                    {layerItems.map(([k, lbl]) => (
+                      <ToggleBtn key={k} label={lbl} k={k} sim={SIM} force={force} />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="kn-pop-wrap">
+              <button className={`kn-pop-trigger${openMenu === 'scopes' ? ' on' : ''}`}
+                aria-expanded={openMenu === 'scopes'}
+                onClick={() => setOpenMenu((m) => m === 'scopes' ? null : 'scopes')}>
+                {tr('SCOPES', '儀表')} <span className="kn-pop-cnt">{activeScopes}/{winMgr.registry.length}</span>
+              </button>
+              {openMenu === 'scopes' && (
+                <div className="kn-pop-menu" role="menu" aria-label={tr('Floating scopes', '浮動儀表')}>
+                  <div className="kn-pop-grid view-toggles">
+                    {winMgr.registry.map((w) => (
+                      <button key={w.id} className={winMgr.open[w.id] ? 'on' : ''}
+                        aria-pressed={winMgr.open[w.id]}
+                        onClick={() => winMgr.toggle(w.id)}>
+                        <span className="sw" />{tr(w.en, w.zh)}
+                      </button>
+                    ))}
+                    <button className="wd-reset" title={tr('Tile windows into the corners', '將視窗排列到角落')}
+                      onClick={() => { winMgr.reset(); setOpenMenu(null); }}>
+                      {tr('TILE ALL', '排列全部')}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+            <FrameLock sim={SIM} force={force} />
           </div>
         </div>
         <div className="overlay-br">
@@ -654,7 +730,7 @@ function App() {
         </div>
 
         {/* Floating windows — visibility owned by the central window manager
-            (the WINDOWS dock in overlay-bl), not by each window's own terms.
+            (the SCOPES menu in overlay-bl), not by each window's own terms.
             Each is draggable, resizable and viewport-clamped (drag-move.js). */}
         {winMgr.open.tidal && <TidalMicroscope sim={SIM} force={force} onClose={() => winMgr.setOpen('tidal', false)} />}
         {winMgr.open.mhd && <MHDMonitor sim={SIM} force={force} onClose={() => winMgr.setOpen('mhd', false)} />}
@@ -670,11 +746,24 @@ function App() {
         {winMgr.open.observer && <ObserverView sim={SIM} force={force} onClose={() => winMgr.setOpen('observer', false)} />}
       </div>
 
-      <RightPanel sim={SIM} force={force} />
+      {rightOpen && <RightPanel sim={SIM} force={force} />}
 
       <BottomStrip sim={SIM} force={force}
         playing={playing} setPlaying={setPlaying}
         timescale={timescale} setTimescale={setTimescale} />
+
+      {aboutOpen && (
+        <div className="kn-about-backdrop" onClick={() => setAboutOpen(false)}>
+          <div className="kn-about-modal" role="dialog" aria-modal="true" aria-label={tr('About Astro Elf', '關於 Astro Elf')}
+            onClick={(e) => e.stopPropagation()}>
+            <div className="kn-about-head">
+              <span>{tr('ABOUT ASTRO ELF', '關於 ASTRO ELF')}</span>
+              <button className="kn-chrome-btn" onClick={() => setAboutOpen(false)} aria-label={tr('Close', '關閉')}>✕</button>
+            </div>
+            <AboutMe />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

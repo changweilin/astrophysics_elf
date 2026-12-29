@@ -124,3 +124,40 @@ export async function summarizeConversation(model, lang, history, priorSummary =
   });
   return content.trim();
 }
+
+// ORCH3: Tiered memory split. Separates older turns to compress into the
+// rolling summary from the most recent verbatim tail (`keepRecentMessages`).
+// Guarantees `toSummarize` is non-empty whenever `history` is non-empty (if
+// history is shorter than or equal to `keepRecentMessages`, compresses all of
+// it so context actually shrinks) and aligns the kept tail on a `user` turn
+// when possible so we never orphan a leading `assistant` message.
+export function splitHistoryForTieredMemory(history, keepRecentMessages = config.context.keepRecentMessages) {
+  if (!Array.isArray(history) || !history.length) return { toSummarize: [], toKeep: [] };
+  const keep = Math.max(0, Math.floor(Number(keepRecentMessages) || 0));
+  if (keep === 0 || history.length <= keep) {
+    return { toSummarize: history.slice(), toKeep: [] };
+  }
+  let cut = history.length - keep;
+  if (history[cut]?.role === 'assistant' && cut > 1) cut -= 1;
+  return {
+    toSummarize: history.slice(0, cut),
+    toKeep: history.slice(cut),
+  };
+}
+
+// Summarize only the older prefix of `history` into `priorSummary`, returning
+// both the merged summary and the verbatim recent tail to retain in session.
+export async function summarizeTiered(
+  model,
+  lang,
+  history,
+  priorSummary = '',
+  keepRecentMessages = config.context.keepRecentMessages,
+) {
+  const { toSummarize, toKeep } = splitHistoryForTieredMemory(history, keepRecentMessages);
+  if (!toSummarize.length) {
+    return { summary: priorSummary, kept: toKeep, summarizedCount: 0 };
+  }
+  const summary = await summarizeConversation(model, lang, toSummarize, priorSummary);
+  return { summary, kept: toKeep, summarizedCount: toSummarize.length };
+}

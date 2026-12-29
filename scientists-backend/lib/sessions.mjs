@@ -66,9 +66,9 @@ export function appendMessage(session, role, content) {
 }
 
 // Replace the running history with the summary memory (the "restart" step).
-export function restartWithSummary(session, summary) {
+export function restartWithSummary(session, summary, keptMessages = []) {
   session.summary = summary;
-  session.messages = [];
+  session.messages = Array.isArray(keptMessages) ? keptMessages.slice() : [];
   session.lastPromptTokens = 0;
   session.summaryCount += 1;
   session.updatedAt = Date.now();
